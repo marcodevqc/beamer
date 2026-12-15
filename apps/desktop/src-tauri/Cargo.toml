@@ -1,0 +1,28 @@
+[package]
+name = "beamer-desktop"
+description = "Beamer desktop app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+name = "beamer_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2.8.1", features = [] }
+
+[features]
+default = ["tor"]
+# Anonymous mode; build with --no-default-features if iroh-tor-transport breaks.
+tor = ["beamer-core/tor"]
+
+[dependencies]
+beamer-core.workspace = true
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tauri = { version = "2.13.1", features = [] }
+tauri-plugin-dialog = "2"
+tokio = { version = "1.54.2", features = ["sync", "macros", "rt"] }

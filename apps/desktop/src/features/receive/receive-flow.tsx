@@ -1,0 +1,332 @@
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { FolderOpen } from "lucide-react";
+import {
+  MODE_LABEL, acceptOffer, cancelReceive, defaultDestination, fetchOffer, freeSpace, human, pickPaths,
+  type NetSettings, type Offer, type PathInfo, type Received,
+} from "../../lib/engine";
+
+type Live = { bytes: number; total: number; path: PathInfo | null; paused: boolean };
+type Phase =
+  | { kind: "connecting" }
+  | { kind: "offer"; offer: Offer }
+  | { kind: "transfer"; offer: Offer; dest: string }
+  | { kind: "done"; offer: Offer; dest: string; received: Received; secs: number }
+  | { kind: "failed"; message: string; offer?: Offer; dest?: string };
+
+const SHOWN_FILES = 500;
+const baseName = (p: string) => p.split("/").filter(Boolean).pop() ?? p;
+
+/** Ticket → offer → accept → live transfer → done. Leaving with Stop keeps verified data for a resume. */
+type Props = { ticket: string; directOnly: boolean; net: NetSettings; onClose: () => void };
+
+export function ReceiveFlow({ ticket, directOnly, net, onClose }: Props) {
+  const [phase, setPhase] = useState<Phase>({ kind: "connecting" });
+  const [live, setLive] = useState<Live>({ bytes: 0, total: 0, path: null, paused: false });
+
+  useEffect(() => {
+    let on = true;
+    fetchOffer(ticket, directOnly, { relay: net.relay, torPort: net.torPort }).then(
+      (offer) => on && setPhase({ kind: "offer", offer }),
+      (e) => on && setPhase({ kind: "failed", message: String(e) }),
+    );
+    return () => {
+      on = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- settings only change from Home, never mid-receive
+  }, [ticket, directOnly]);
+
+  // Started from the click, not an effect: a second accept on the same folder must never run.
+  const accept = (offer: Offer, dest: string) => {
+    setLive({ bytes: 0, total: offer.total, path: null, paused: false });
+    setPhase({ kind: "transfer", offer, dest });
+    const started = performance.now();
+    acceptOffer(dest, (e) => {
+      if (e.event === "progress") setLive((l) => ({ ...l, ...e.data, paused: false }));
+      else if (e.event === "path") setLive((l) => ({ ...l, path: e.data }));
+      else setLive((l) => ({ ...l, paused: true }));
+    }).then(
+      (received) => setPhase({ kind: "done", offer, dest, received, secs: (performance.now() - started) / 1000 }),
+      (e) => setPhase({ kind: "failed", message: String(e), offer, dest }),
+    );
+  };
+
+  switch (phase.kind) {
+    case "connecting":
+      return (
+        <main className="split">
+          <section className="panel" aria-busy="true">
+            <Head title="Receiving" action={<button type="button" className="btn" onClick={onClose}>Cancel</button>} />
+            <Status title="Connecting to the sender" line="Finding a path and reading the file list. Nothing downloads yet." />
+          </section>
+        </main>
+      );
+    case "offer":
+      return <OfferScreen offer={phase.offer} onAccept={(dest) => accept(phase.offer, dest)} onDecline={onClose} />;
+    case "transfer":
+      return <TransferScreen offer={phase.offer} dest={phase.dest} live={live} />;
+    case "done":
+      return <DoneScreen {...phase} onClose={onClose} />;
+    case "failed": {
+      const { offer, dest } = phase;
+      return (
+        <main className="split">
+          <section className="panel">
+            <Head title="Receiving" action={<button type="button" className="btn" onClick={onClose}>Back</button>} />
+            <Status title={offer ? "Transfer stopped" : "Couldn’t open this ticket"} line={phase.message} alert />
+            {offer && dest && (
+              <div className="flex flex-wrap gap-3">
+                <button type="button" className="btn btn--primary" onClick={() => accept(offer, dest)}>Resume</button>
+              </div>
+            )}
+          </section>
+        </main>
+      );
+    }
+  }
+}
+
+function Head({ title, action }: { title: string; action?: React.ReactNode }) {
+  return (
+    <div className="panel-head">
+      <h2 title={title}>{title}</h2>
+      {action}
+    </div>
+  );
+}
+
+function Status({ title, line, alert }: { title: string; line: string; alert?: boolean }) {
+  return (
+    <div className="status" aria-live="polite">
+      <p className="well-title">{title}</p>
+      <p className="well-line" role={alert ? "alert" : undefined}>{line}</p>
+    </div>
+  );
+}
+
+function OfferScreen({ offer, onAccept, onDecline }: { offer: Offer; onAccept: (dest: string) => void; onDecline: () => void }) {
+  const [dest, setDest] = useState<string | null>(null);
+  const [space, setSpace] = useState<{ dest: string; free: number } | null>(null);
+  const [problem, setProblem] = useState<string | null>(null);
+  // Bumped on every pick so re-choosing the same folder (after freeing space) checks again.
+  const [picks, setPicks] = useState(0);
+  const id = useId();
+
+  useEffect(() => {
+    defaultDestination().then(setDest, (e) => setProblem(`No default folder: ${String(e)}`));
+  }, []);
+  useEffect(() => {
+    if (!dest) return;
+    let on = true;
+    freeSpace(dest).then(
+      (free) => on && setSpace({ dest, free }),
+      (e) => on && setProblem(`Can’t use this folder: ${String(e)}`),
+    );
+    return () => {
+      on = false;
+    };
+  }, [dest, picks]);
+
+  const choose = async () => {
+    setProblem(null);
+    const [picked] = await pickPaths("folder").catch(() => []);
+    if (picked) {
+      setDest(picked);
+      setPicks((n) => n + 1);
+    }
+  };
+
+  const free = space && space.dest === dest ? space.free : null;
+  const fits = free !== null && free >= offer.spaceNeeded;
+  const count = `${offer.files.length} ${offer.files.length === 1 ? "file" : "files"}`;
+
+  return (
+    <main className="split">
+      <section className="panel" aria-labelledby={`${id}-title`}>
+        <div className="panel-head">
+          <h2 id={`${id}-title`}>Offer</h2>
+          <p className="panel-note">Sizes are verified, names checked</p>
+        </div>
+        <Status title={`${count}, ${human(offer.total)}`} line="Look it over. Nothing downloads until you accept." />
+        <dl className="readouts readouts--two">
+          <Readout label="Mode" value={MODE_LABEL[offer.mode]} />
+          <Readout label="Fingerprint" value={offer.fingerprint} code />
+        </dl>
+        <p className="helper">Ask the sender for their fingerprint. If it differs, decline: this ticket isn’t from them.</p>
+        <ul className="file-list" aria-label="Files offered">
+          {offer.files.slice(0, SHOWN_FILES).map((f) => (
+            <li key={f.name}>
+              <span className="file-name" title={f.name}>{f.name}</span>
+              <span className="file-size">{human(f.size)}</span>
+            </li>
+          ))}
+          {offer.files.length > SHOWN_FILES && <li className="file-more">and {offer.files.length - SHOWN_FILES} more</li>}
+        </ul>
+        {(offer.emptyDirs > 0 || offer.skipped.length > 0) && (
+          <p className="helper">
+            {offer.emptyDirs > 0 && `Plus ${offer.emptyDirs} empty ${offer.emptyDirs === 1 ? "folder" : "folders"}. `}
+            {offer.skipped.length > 0 && `The sender left out ${offer.skipped.map((s) => `${s.path} (${s.reason})`).join(", ")}.`}
+          </p>
+        )}
+      </section>
+
+      <section className="panel" aria-label="Where to save">
+        <div className="field">
+          <span className="field-label" id={`${id}-dest`}>Save to</span>
+          <output className="ticket-text" aria-labelledby={`${id}-dest`}>{dest ?? "…"}</output>
+          <div>
+            <button type="button" className="btn" onClick={choose}>
+              <FolderOpen size={16} aria-hidden="true" /> Choose folder
+            </button>
+          </div>
+          <p className="helper" role={problem || (free !== null && !fits) ? "alert" : undefined}>
+            {problem ??
+              (free === null
+                ? "Checking free space…"
+                : fits
+                  ? `${human(free)} free here, needs ${human(offer.spaceNeeded)}.`
+                  : `Not enough space: needs ${human(offer.spaceNeeded)}, ${human(free)} free. Choose another folder.`)}
+          </p>
+        </div>
+        <div className="mt-auto flex flex-wrap gap-3">
+          <button type="button" className="btn btn--primary" disabled={!fits || !dest} onClick={() => dest && onAccept(dest)}>
+            Accept and download
+          </button>
+          <button type="button" className="btn btn--text" onClick={onDecline}>Decline</button>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+function TransferScreen({ offer, dest, live }: { offer: Offer; dest: string; live: Live }) {
+  const [rates, setRates] = useState<number[]>([]);
+  const [stopping, setStopping] = useState(false);
+  const bytes = useRef(live.bytes);
+  useEffect(() => {
+    bytes.current = live.bytes;
+  }, [live.bytes]);
+
+  // Throughput sampled twice a second for the graph and the rate readout.
+  useEffect(() => {
+    let prev = { b: bytes.current, t: performance.now() };
+    const tick = setInterval(() => {
+      const now = { b: bytes.current, t: performance.now() };
+      const rate = Math.max(0, (now.b - prev.b) / ((now.t - prev.t) / 1000));
+      prev = now;
+      setRates((r) => [...r.slice(-119), rate]);
+    }, 500);
+    return () => clearInterval(tick);
+  }, []);
+
+  const recent = rates.slice(-6);
+  const rate = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : 0;
+  const total = live.total || offer.total;
+  const pct = total ? (live.bytes / total) * 100 : 100;
+  const eta = rate > 0 ? formatSecs((total - live.bytes) / rate) : "…";
+
+  const ends = useMemo(() => offer.files.reduce<number[]>((acc, f) => [...acc, (acc.at(-1) ?? 0) + f.size], []), [offer.files]);
+  // Files arrive in offer order, so the byte count says which one is in flight.
+  const current = Math.min(ends.findIndex((end) => end > live.bytes) === -1 ? offer.files.length - 1 : ends.findIndex((end) => end > live.bytes), offer.files.length - 1);
+
+  const stop = async () => {
+    setStopping(true);
+    await cancelReceive().catch(() => {});
+  };
+
+  const p = live.path;
+  return (
+    <main className="split">
+      <section className="panel" aria-label="Transfer">
+        <Head
+          title={`Receiving into ${baseName(dest)}`}
+          action={
+            <button type="button" className="btn" onClick={stop} disabled={stopping} aria-busy={stopping}>
+              {stopping ? "Stopping…" : "Stop"}
+            </button>
+          }
+        />
+        <div className="meter" role="progressbar" aria-label="Download progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.floor(pct)} aria-valuetext={`${pct.toFixed(1)}%, ${human(live.bytes)} of ${human(total)}`}>
+          <p className="big-number">{pct.toFixed(1)}<span>%</span></p>
+          <p className="well-line">{human(live.bytes)} of {human(total)}</p>
+        </div>
+        <Graph rates={rates} />
+        <dl className="readouts">
+          <Readout label="Speed" value={`${human(rate)}/s`} lit />
+          <Readout label="Time left" value={eta} />
+          <Readout label="File" value={`${current + 1} of ${offer.files.length}`} />
+        </dl>
+        <p className="helper file-now" title={offer.files[current]?.name}>{offer.files[current]?.name}</p>
+      </section>
+
+      <section className="panel" aria-label="Data path">
+        <div className="panel-head">
+          <h2>Path</h2>
+        </div>
+        {live.paused && (
+          <p className="notice" role="status">Paused: only a relay path is left. Waiting up to 30 s for a direct one.</p>
+        )}
+        <dl className="readouts readouts--stack">
+          <Readout label="Mode" value={MODE_LABEL[offer.mode]} />
+          <Readout label="Route" value={p ? (p.tor ? "Tor" : p.direct ? "Direct" : "Relay") : "…"} lit={!!p?.direct} />
+          <Readout label="Network" value={p ? (p.tor ? "Through Tor" : p.direct ? (p.ipv6 ? "IPv6" : "IPv4") : "Through the relay") : "…"} />
+          <Readout label="Round trip" value={p ? `${p.rttMs} ms` : "…"} />
+        </dl>
+        <p className="helper" title={p?.remote}>{p ? `Other end: ${p.remote}` : "Finding the path…"}</p>
+      </section>
+    </main>
+  );
+}
+
+function Readout({ label, value, lit, code }: { label: string; value: string; lit?: boolean; code?: boolean }) {
+  return (
+    <div className={code ? "readout readout--code" : "readout"} data-lit={!!lit}>
+      <dt>{label}</dt>
+      <dd>{value}</dd>
+    </div>
+  );
+}
+
+/** Last 60 s of throughput; the numbers beside it carry the same information for screen readers. */
+function Graph({ rates }: { rates: number[] }) {
+  const w = 120;
+  const h = 40;
+  const max = Math.max(1, ...rates);
+  const pts = rates.map((r, i) => `${(w - (rates.length - 1 - i)).toFixed(1)},${(h - (r / max) * (h - 2)).toFixed(1)}`);
+  return (
+    <svg className="graph" viewBox={`0 0 ${w} ${h}`} preserveAspectRatio="none" aria-hidden="true">
+      {pts.length > 1 && (
+        <>
+          <polygon className="graph-fill" points={`${pts[0].split(",")[0]},${h} ${pts.join(" ")} ${w},${h}`} />
+          <polyline className="graph-line" points={pts.join(" ")} vectorEffect="non-scaling-stroke" />
+        </>
+      )}
+    </svg>
+  );
+}
+
+function DoneScreen({ offer, dest, received, secs, onClose }: { offer: Offer; dest: string; received: Received; secs: number; onClose: () => void }) {
+  const rate = received.downloaded / Math.max(secs, 0.001);
+  return (
+    <main className="split">
+      <section className="panel">
+        <Head title="Received" action={<button type="button" className="btn btn--primary" onClick={onClose}>Done</button>} />
+        <Status
+          title={`${offer.files.length} ${offer.files.length === 1 ? "file" : "files"}, ${human(offer.total)}`}
+          line={`Downloaded ${human(received.downloaded)} in ${formatSecs(secs)} (${human(rate)}/s)${received.resumed > 0 ? `, ${human(received.resumed)} resumed from disk` : ""}. Every byte verified.`}
+        />
+        <div className="slot" data-level="full" aria-hidden="true"><span /></div>
+        <div className="field">
+          <span className="field-label">Saved in</span>
+          <output className="ticket-text">{dest}</output>
+        </div>
+      </section>
+    </main>
+  );
+}
+
+function formatSecs(s: number): string {
+  if (!isFinite(s)) return "…";
+  if (s < 60) return `${Math.round(s)} s`;
+  if (s < 3600) return `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
+  return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
+}

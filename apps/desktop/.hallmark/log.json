@@ -1,0 +1,24 @@
+[
+ {
+  "scope": "app",
+  "shape": "app screen",
+  "theme": "ribbon",
+  "axes": "dark/grotesk-sans/amber",
+  "nav": "top bar, wordmark and engine state",
+  "footer": "meter bridge",
+  "imagery": "none",
+  "photos": [],
+  "entry": "home",
+  "signature": "send bed: recessed machined well with a lit slot",
+  "sections": [
+   "topbar",
+   "send",
+   "receive",
+   "bridge"
+  ],
+  "waived": [],
+  "prompt": "Beamer desktop app home",
+  "date": "2026-12-15",
+  "mode": "build"
+ }
+]

@@ -1,0 +1,267 @@
+//! Tauri commands over beamer-core. One share and one receive at a time (T11, T12).
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use beamer_core::manifest::Skipped;
+use beamer_core::net::{self, Mode, Net};
+use beamer_core::transfer::{self, Event, Offer, Receiver, Sender, Share, fingerprint};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Manager, RunEvent, State, ipc::Channel};
+use tokio::sync::Mutex;
+use tokio::task::AbortHandle;
+
+#[derive(Default)]
+struct Engine {
+    /// Bound on the first share; kept until a share asks for other network settings (mode, relay).
+    sender: Option<(Net, Sender)>,
+    share: Option<Share>,
+    /// Bound on the first offer, per the ticket's mode; separate endpoint from the sender's.
+    receiver: Option<(Net, Receiver)>,
+    /// The last fetched offer and the receiver (with its direct-only setting) that read it.
+    offer: Option<(Receiver, Offer)>,
+    receiving: Option<AbortHandle>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OfferView {
+    mode: Mode,
+    fingerprint: String,
+    files: Vec<FileView>,
+    empty_dirs: usize,
+    skipped: Vec<Skipped>,
+    total: u64,
+    space_needed: u64,
+}
+
+#[derive(Serialize)]
+struct FileView {
+    name: String,
+    size: u64,
+}
+
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "event", content = "data")]
+enum TransferEvent {
+    Progress { bytes: u64, total: u64 },
+    Path { direct: bool, tor: bool, ipv6: bool, remote: String, rtt_ms: u64 },
+    Paused,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ReceivedView {
+    resumed: u64,
+    downloaded: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ShareInfo {
+    ticket: String,
+    skipped: Vec<Skipped>,
+    mode: Mode,
+    fingerprint: String,
+}
+
+/// Sent on every change: requests served (> 0: a receiver connected) and receivers that finished.
+#[derive(Clone, Serialize)]
+struct Activity {
+    requests: u64,
+    done: u64,
+}
+
+fn err(e: impl std::fmt::Display) -> String {
+    format!("{e:#}")
+}
+
+/// Network settings from the page (Settings screen).
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct NetSettings {
+    relay: Option<String>,
+    tor_port: Option<u16>,
+}
+
+impl NetSettings {
+    /// The relay URL is checked here too; the page's check is only a hint.
+    fn net(self, mode: Mode) -> Result<Net, String> {
+        let relay = self.relay.filter(|r| !r.trim().is_empty()).map(|r| net::parse_relay(&r)).transpose().map_err(err)?;
+        Ok(Net { mode, relay, tor_control_port: self.tor_port })
+    }
+}
+
+/// Sender index (hash trees, ~1/256 of the data); per process so two app windows never share it.
+fn store_dir(app: &AppHandle) -> Result<PathBuf, String> {
+    Ok(app.path().app_cache_dir().map_err(err)?.join(format!("send-{}", std::process::id())))
+}
+
+#[tauri::command]
+async fn start_share(
+    app: AppHandle,
+    engine: State<'_, Mutex<Engine>>,
+    paths: Vec<PathBuf>,
+    keep_sharing: bool,
+    mode: Mode,
+    settings: NetSettings,
+    on_activity: Channel<Activity>,
+) -> Result<ShareInfo, String> {
+    let net = settings.net(mode)?;
+    // shortcut: hashing holds the lock, so Stop waits until it ends; add cancellation if 500 GB prep feels stuck.
+    let mut engine = engine.lock().await;
+    engine.share = None;
+    if engine.sender.as_ref().is_some_and(|(had, _)| *had != net)
+        && let Some((_, old)) = engine.sender.take()
+    {
+        old.shutdown().await.ok();
+    }
+    if engine.sender.is_none() {
+        let endpoint = net::bind(&net).await.map_err(err)?;
+        engine.sender = Some((net, Sender::new(endpoint, &store_dir(&app)?).await.map_err(err)?));
+    }
+    let sender = &engine.sender.as_ref().expect("bound above").1;
+    let share = sender.share(&paths, keep_sharing).await.map_err(err)?;
+    let info = ShareInfo {
+        ticket: share.ticket.to_string(),
+        skipped: share.skipped.clone(),
+        mode: Mode::of(share.ticket.addr()),
+        fingerprint: fingerprint(sender.endpoint_id()),
+    };
+
+    // Ends when the share is dropped (its watch senders go with it) or the page stops listening.
+    let (mut done, mut requests) = (share.receivers_done(), share.requests_served());
+    tauri::async_runtime::spawn(async move {
+        loop {
+            let now = Activity { requests: *requests.borrow_and_update(), done: *done.borrow_and_update() };
+            if on_activity.send(now).is_err() {
+                return;
+            }
+            let changed = tokio::select! {
+                r = done.changed() => r,
+                r = requests.changed() => r,
+            };
+            if changed.is_err() {
+                return;
+            }
+        }
+    });
+    engine.share = Some(share);
+    Ok(info)
+}
+
+#[tauri::command]
+async fn set_keep_sharing(engine: State<'_, Mutex<Engine>>, on: bool) -> Result<(), String> {
+    if let Some(share) = &engine.lock().await.share {
+        share.set_keep_sharing(on);
+    }
+    Ok(())
+}
+
+#[tauri::command]
+async fn stop_share(engine: State<'_, Mutex<Engine>>) -> Result<(), String> {
+    engine.lock().await.share = None;
+    Ok(())
+}
+
+/// Connects and reads the offer (names, verified sizes); no file data is fetched (R10).
+#[tauri::command]
+async fn fetch_offer(
+    engine: State<'_, Mutex<Engine>>,
+    ticket: String,
+    direct_only: bool,
+    settings: NetSettings,
+) -> Result<OfferView, String> {
+    let ticket = transfer::parse_ticket(&ticket).map_err(err)?;
+    // The receiver goes the way the sender chose: a Private or Anonymous ticket is never fetched directly.
+    let net = settings.net(Mode::of(ticket.addr()))?;
+    let receiver = {
+        let mut engine = engine.lock().await;
+        if engine.receiver.as_ref().is_none_or(|(had, _)| *had != net) {
+            engine.receiver = Some((net.clone(), Receiver::new(net::bind(&net).await.map_err(err)?)));
+        }
+        engine.receiver.as_ref().expect("bound above").1.clone().direct_only(direct_only)
+    };
+    let offer = receiver.fetch_offer(ticket).await.map_err(|e| {
+        format!("Couldn’t get the offer. The sender may have stopped sharing, or this one-time ticket was already used. ({e:#})")
+    })?;
+    let view = OfferView {
+        mode: offer.mode(),
+        fingerprint: fingerprint(offer.ticket.addr().id),
+        files: offer.files.iter().map(|f| FileView { name: f.name.clone(), size: f.size }).collect(),
+        empty_dirs: offer.dirs.iter().filter(|d| !offer.files.iter().any(|f| f.name.starts_with(&format!("{d}/")))).count(),
+        skipped: offer.skipped.clone(),
+        total: offer.total_size(),
+        space_needed: offer.space_needed(),
+    };
+    engine.lock().await.offer = Some((receiver, offer));
+    Ok(view)
+}
+
+#[tauri::command]
+fn free_space(dest: PathBuf) -> Result<u64, String> {
+    transfer::available_space(&dest).map_err(err)
+}
+
+/// Downloads the last fetched offer into `dest`; re-running with the same ticket and folder resumes.
+#[tauri::command]
+async fn accept_offer(engine: State<'_, Mutex<Engine>>, dest: PathBuf, on_event: Channel<TransferEvent>) -> Result<ReceivedView, String> {
+    let Some((receiver, offer)) = engine.lock().await.offer.clone() else {
+        return Err("No offer to accept; open the ticket again.".into());
+    };
+    let task = tokio::spawn(async move {
+        let mut sent = None::<Instant>;
+        receiver
+            .accept(&offer, &dest, |event| {
+                let out = match event {
+                    // At most 10 progress events a second over IPC, always the last one.
+                    Event::Progress(p) => {
+                        if p.bytes < p.total && sent.is_some_and(|t| t.elapsed() < Duration::from_millis(100)) {
+                            return;
+                        }
+                        sent = Some(Instant::now());
+                        TransferEvent::Progress { bytes: p.bytes, total: p.total }
+                    }
+                    Event::Path(p) => TransferEvent::Path { direct: p.direct, tor: p.tor, ipv6: p.ipv6, remote: p.remote, rtt_ms: p.rtt.as_millis() as u64 },
+                    Event::Paused => TransferEvent::Paused,
+                };
+                on_event.send(out).ok();
+            })
+            .await
+    });
+    engine.lock().await.receiving = Some(task.abort_handle());
+    let result = task.await;
+    engine.lock().await.receiving = None;
+    match result {
+        Ok(r) => r.map(|r| ReceivedView { resumed: r.resumed, downloaded: r.downloaded }).map_err(err),
+        Err(e) if e.is_cancelled() => Err("Stopped. Open the same ticket and folder again to resume.".into()),
+        Err(e) => Err(err(e)),
+    }
+}
+
+/// Stops the running download; verified data stays in `<dest>/.beamer-partial` for a resume.
+#[tauri::command]
+async fn cancel_receive(engine: State<'_, Mutex<Engine>>) -> Result<(), String> {
+    if let Some(task) = engine.lock().await.receiving.take() {
+        task.abort();
+    }
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .manage(Mutex::new(Engine::default()))
+        .invoke_handler(tauri::generate_handler![start_share, set_keep_sharing, stop_share, fetch_offer, free_space, accept_offer, cancel_receive])
+        .build(tauri::generate_context!())
+        .expect("error while building Beamer")
+        .run(|app, event| {
+            if let RunEvent::Exit = event
+                && let Ok(dir) = store_dir(app)
+            {
+                // shortcut: a crash leaves this dir behind; prune stale send-* dirs at startup if it piles up.
+                std::fs::remove_dir_all(dir).ok();
+            }
+        });
+}

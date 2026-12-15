@@ -1,0 +1,232 @@
+use beamer_core::transfer::{Event, OfferFile, PARTIAL_DIR, Receiver, Sender, fingerprint};
+use iroh::{Endpoint, endpoint::presets};
+
+fn pattern(len: usize, seed: u8) -> Vec<u8> {
+    (0..len).map(|i| (i as u8).wrapping_mul(31).wrapping_add(seed)).collect()
+}
+
+async fn endpoint() -> Endpoint {
+    Endpoint::bind(presets::N0).await.unwrap()
+}
+
+#[tokio::test]
+async fn sends_files_and_they_arrive_identical() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    let dest = tmp.path().join("dest");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::create_dir_all(&dest).unwrap();
+    // Spans many BLAKE3 chunk groups, not a multiple of 1024, plus an empty file.
+    let big = pattern(5 * 1024 * 1024 + 7, 1);
+    std::fs::write(src.join("movie.mkv"), &big).unwrap();
+    std::fs::write(src.join("empty.txt"), b"").unwrap();
+
+    let sender = Sender::new(endpoint().await, &tmp.path().join("sender-store")).await.unwrap();
+    let share = sender.share(&[src.join("movie.mkv"), src.join("empty.txt")], false).await.unwrap();
+
+    // The ticket survives a round trip through text, as it does when pasted.
+    let ticket = share.ticket.to_string().parse().unwrap();
+    let receiver = Receiver::new(endpoint().await);
+    let offer = receiver.fetch_offer(ticket).await.unwrap();
+    // R17: both screens show the same fingerprint of the sender's endpoint id.
+    assert_eq!(fingerprint(offer.ticket.addr().id), fingerprint(share.ticket.addr().id));
+    assert_eq!(fingerprint(offer.ticket.addr().id), fingerprint(sender.endpoint_id()));
+    assert_eq!(
+        offer.files,
+        vec![
+            OfferFile { name: "movie.mkv".into(), size: big.len() as u64 },
+            OfferFile { name: "empty.txt".into(), size: 0 },
+        ]
+    );
+    assert!(!dest.join(PARTIAL_DIR).exists(), "reading the offer must not touch the destination");
+
+    let mut last = 0;
+    let mut path = None;
+    receiver
+        .accept(&offer, &dest, |e| match e {
+            Event::Progress(p) => {
+                assert!(p.bytes >= last, "progress went backwards");
+                last = p.bytes;
+            }
+            Event::Path(p) => path = Some(p),
+            Event::Paused => panic!("paused without direct-only"),
+        })
+        .await
+        .unwrap();
+    let path = path.expect("the path was reported");
+    assert!(path.direct, "same machine: direct path, got {path:?}");
+
+    assert_eq!(std::fs::read(dest.join("movie.mkv")).unwrap(), big);
+    assert_eq!(std::fs::read(dest.join("empty.txt")).unwrap(), b"");
+    assert!(!dest.join(PARTIAL_DIR).exists(), "scratch dir is cleaned up");
+    assert!(last > 0, "progress was reported");
+
+    // A second accept into the same place refuses to overwrite.
+    let err = receiver.accept(&offer, &dest, |_| {}).await.unwrap_err();
+    assert!(err.to_string().contains("already exists"), "{err}");
+    assert_eq!(std::fs::read(dest.join("movie.mkv")).unwrap(), big);
+
+    drop(share);
+    sender.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn sends_a_folder_tree_with_empty_folders_and_skips_symlinks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let trip = tmp.path().join("src/trip");
+    let dest = tmp.path().join("dest");
+    std::fs::create_dir_all(trip.join("day1/raw")).unwrap();
+    std::fs::create_dir_all(trip.join("empty/nested")).unwrap();
+    std::fs::create_dir_all(&dest).unwrap();
+    let photo = pattern(300_000, 7);
+    std::fs::write(trip.join("day1/raw/IMG_0001.CR3"), &photo).unwrap();
+    std::fs::write(trip.join("notes.txt"), b"hello").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/etc/passwd", trip.join("passwords")).unwrap();
+    let loose = tmp.path().join("src/readme.md");
+    std::fs::write(&loose, b"# hi").unwrap();
+
+    let sender = Sender::new(endpoint().await, &tmp.path().join("store")).await.unwrap();
+    assert!(sender.share(&[], false).await.is_err());
+    let share = sender.share(&[trip.clone(), loose], false).await.unwrap();
+
+    let receiver = Receiver::new(endpoint().await);
+    let offer = receiver.fetch_offer(share.ticket.clone()).await.unwrap();
+    let names: Vec<_> = offer.files.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["trip/day1/raw/IMG_0001.CR3", "trip/notes.txt", "readme.md"]);
+    assert_eq!(offer.total_size(), 300_000 + 5 + 4);
+    assert!(offer.dirs.contains(&"trip/empty/nested".to_string()));
+    #[cfg(unix)]
+    assert_eq!(offer.skipped.iter().map(|s| s.path.as_str()).collect::<Vec<_>>(), ["trip/passwords"]);
+    assert!(offer.space_needed() > offer.total_size());
+    assert!(beamer_core::transfer::available_space(&dest).unwrap() > offer.space_needed());
+
+    receiver.accept(&offer, &dest, |_| {}).await.unwrap();
+    assert_eq!(std::fs::read(dest.join("trip/day1/raw/IMG_0001.CR3")).unwrap(), photo);
+    assert_eq!(std::fs::read(dest.join("trip/notes.txt")).unwrap(), b"hello");
+    assert_eq!(std::fs::read(dest.join("readme.md")).unwrap(), b"# hi");
+    assert!(dest.join("trip/empty/nested").is_dir(), "empty folders are recreated");
+    assert!(!dest.join("trip/passwords").exists(), "symlinks are never sent");
+    assert!(!dest.join(PARTIAL_DIR).exists());
+
+    drop(share);
+    sender.shutdown().await.unwrap();
+}
+
+/// R9: one-time shares refuse a second receiver; keep-sharing serves both; a dropped share serves nobody.
+#[tokio::test]
+async fn one_time_share_refuses_a_second_receiver() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("a.bin");
+    std::fs::write(&file, pattern(70_000, 3)).unwrap();
+    let sender = Sender::new(endpoint().await, &tmp.path().join("store")).await.unwrap();
+    let receiver = Receiver::new(endpoint().await);
+
+    for keep_sharing in [false, true] {
+        let share = sender.share(std::slice::from_ref(&file), keep_sharing).await.unwrap();
+        let first = receiver.fetch_offer(share.ticket.clone()).await.unwrap();
+        // A second receiver that already holds the offer, mid-way, as a leaked ticket would.
+        let second = receiver.fetch_offer(share.ticket.clone()).await.unwrap();
+        let dest = tempfile::tempdir().unwrap();
+        receiver.accept(&first, dest.path(), |_| {}).await.unwrap();
+        assert_eq!(*share.receivers_done().borrow(), 1);
+
+        let dest2 = tempfile::tempdir().unwrap();
+        let again = receiver.accept(&second, dest2.path(), |_| {}).await;
+        assert_eq!(again.is_ok(), keep_sharing, "keep_sharing={keep_sharing}: {again:?}");
+        if let Err(e) = again {
+            eprintln!("second receiver refused: {e:#}");
+        }
+        assert_eq!(receiver.fetch_offer(share.ticket.clone()).await.is_ok(), keep_sharing);
+        assert!(*share.requests_served().borrow() >= 3, "offer x2 + download were counted");
+
+        // The switch works while sharing: on reopens a finished one-time share, off closes it.
+        share.set_keep_sharing(!keep_sharing);
+        assert_eq!(receiver.fetch_offer(share.ticket.clone()).await.is_ok(), !keep_sharing);
+
+        let ticket = share.ticket.clone();
+        drop(share);
+        assert!(receiver.fetch_offer(ticket).await.is_err(), "a closed share serves nobody");
+    }
+    sender.shutdown().await.unwrap();
+}
+
+/// R6/R7: direct-only passes on a direct path; a receiver that can only use the relay
+/// gets data in default mode (badge says relay) and none in direct-only mode.
+#[tokio::test]
+#[ignore = "needs internet (n0 relays) and waits DIRECT_TIMEOUT; run with --ignored"]
+async fn direct_only_refuses_the_relay() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("a.bin");
+    std::fs::write(&file, pattern(200_000, 9)).unwrap();
+    let sender_ep = endpoint().await;
+    sender_ep.online().await;
+    let sender = Sender::new(sender_ep, &tmp.path().join("store")).await.unwrap();
+    let share = sender.share(std::slice::from_ref(&file), true).await.unwrap();
+
+    let direct = Receiver::new(endpoint().await).direct_only(true);
+    let offer = direct.fetch_offer(share.ticket.clone()).await.unwrap();
+    let dest = tempfile::tempdir().unwrap();
+    direct.accept(&offer, dest.path(), |_| {}).await.unwrap();
+
+    let relay_only = || async { Endpoint::builder(presets::N0).clear_ip_transports().bind().await.unwrap() };
+    let mut path = None;
+    let dest = tempfile::tempdir().unwrap();
+    let relayed = Receiver::new(relay_only().await);
+    let offer = relayed.fetch_offer(share.ticket.clone()).await.unwrap();
+    relayed
+        .accept(&offer, dest.path(), |e| {
+            if let Event::Path(p) = e {
+                path = Some(p);
+            }
+        })
+        .await
+        .unwrap();
+    let path = path.expect("path reported");
+    assert!(!path.direct, "relay-only receiver must report a relay path: {path:?}");
+    eprintln!("relay path: {path:?}");
+
+    let started = std::time::Instant::now();
+    let err = Receiver::new(relay_only().await)
+        .direct_only(true)
+        .fetch_offer(share.ticket.clone())
+        .await
+        .unwrap_err();
+    assert!(err.to_string().contains("no direct path"), "{err:#}");
+    assert!(started.elapsed() >= beamer_core::transfer::DIRECT_TIMEOUT);
+
+    drop(share);
+    sender.shutdown().await.unwrap();
+}
+
+/// A modified sender can put anything in the list; the receiver must refuse before touching the disk.
+#[tokio::test]
+async fn refuses_a_hostile_file_list() {
+    use beamer_core::manifest::{MANIFEST_NAME, Manifest};
+    use iroh_blobs::{BlobFormat, BlobsProtocol, format::collection::Collection, store::mem::MemStore, ticket::BlobTicket};
+
+    let store = MemStore::new();
+    let data = store.add_bytes(b"pwned".to_vec()).await.unwrap();
+    let manifest = store.add_bytes(serde_json::to_vec(&Manifest::default()).unwrap()).await.unwrap();
+    let cases = [
+        vec![("../../.bashrc", data.hash)],
+        vec![("C:\\Windows\\evil.dll", data.hash)],
+        vec![("a.txt", data.hash), ("A.TXT", data.hash)],
+    ];
+    let router = iroh::protocol::Router::builder(endpoint().await)
+        .accept(iroh_blobs::ALPN, BlobsProtocol::new(&store, None))
+        .spawn();
+    let receiver = Receiver::new(endpoint().await);
+    let dest = tempfile::tempdir().unwrap();
+
+    for case in cases {
+        let mut collection: Collection = case.iter().map(|(n, h)| (n.to_string(), *h)).collect();
+        collection.push(MANIFEST_NAME.into(), manifest.hash);
+        let root = collection.store(&store).await.unwrap();
+        let ticket = BlobTicket::new(router.endpoint().addr(), root.hash(), BlobFormat::HashSeq);
+        let err = receiver.fetch_offer(ticket).await.expect_err(&format!("{case:?} must be refused"));
+        eprintln!("refused {case:?}: {err:#}");
+    }
+    assert_eq!(std::fs::read_dir(dest.path()).unwrap().count(), 0, "nothing written");
+    router.shutdown().await.unwrap();
+}

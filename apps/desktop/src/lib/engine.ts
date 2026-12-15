@@ -1,0 +1,173 @@
+import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import { downloadDir } from "@tauri-apps/api/path";
+import { open } from "@tauri-apps/plugin-dialog";
+import type { Mode } from "./settings";
+
+export type { Mode };
+
+export type EngineState = "starting" | "ready" | "offline";
+
+export interface NetworkStatus {
+  state: EngineState;
+  relay: { region: string; rttMs: number } | null;
+  families: ("IPv4" | "IPv6")[];
+  portMapping: "UPnP" | "NAT-PMP" | "PCP" | null;
+  directOnly: boolean;
+  /** true until beamer-core reports real values (T03/T07) */
+  sample: boolean;
+}
+
+// shortcut: fixed sample until the core exposes endpoint status, replace in T07
+const SAMPLE: NetworkStatus = {
+  state: "ready",
+  relay: { region: "eu-west", rttMs: 24 },
+  families: ["IPv4", "IPv6"],
+  portMapping: "UPnP",
+  directOnly: false,
+  sample: true,
+};
+
+export async function getNetworkStatus(): Promise<NetworkStatus> {
+  await new Promise((r) => setTimeout(r, 600));
+  return SAMPLE;
+}
+
+/** Native picker in the app; the browser preview has no real file paths. */
+export async function pickPaths(kind: "files" | "folder"): Promise<string[]> {
+  if (!isTauri()) return [];
+  const picked = await open({ multiple: kind === "files", directory: kind === "folder" });
+  if (picked === null) return [];
+  return Array.isArray(picked) ? picked : [picked];
+}
+
+export const inApp = isTauri;
+
+export interface Skipped { path: string; reason: string }
+export interface ShareInfo { ticket: string; skipped: Skipped[]; mode: Mode; fingerprint: string }
+/** requests > 0: a receiver connected; done: receivers that finished. */
+export interface Activity { requests: number; done: number }
+/** Settings that pick the network: own relay ("" = n0) and the tor control port. */
+export interface NetSettings { relay: string; torPort: number }
+
+export const MODE_LABEL: Record<Mode, string> = { fast: "Fast", private: "Private", anonymous: "Anonymous, through Tor" };
+
+/** Hashes the items (slow for huge files) and starts serving; activity streams until stopShare. */
+export async function startShare(
+  paths: string[],
+  keepSharing: boolean,
+  mode: Mode,
+  settings: NetSettings,
+  onActivity: (a: Activity) => void,
+): Promise<ShareInfo> {
+  if (!inApp()) return sampleShare(mode, onActivity);
+  const channel = new Channel<Activity>();
+  channel.onmessage = onActivity;
+  return invoke<ShareInfo>("start_share", { paths, keepSharing, mode, settings, onActivity: channel });
+}
+
+export const setKeepSharing = (on: boolean) => (inApp() ? invoke<void>("set_keep_sharing", { on }) : Promise.resolve());
+export const stopShare = () => (inApp() ? invoke<void>("stop_share") : Promise.resolve());
+
+export interface OfferFile { name: string; size: number }
+export interface Offer {
+  mode: Mode;
+  fingerprint: string;
+  files: OfferFile[];
+  emptyDirs: number;
+  skipped: Skipped[];
+  total: number;
+  spaceNeeded: number;
+}
+export interface PathInfo { direct: boolean; tor: boolean; ipv6: boolean; remote: string; rttMs: number }
+export type TransferEvent =
+  | { event: "progress"; data: { bytes: number; total: number } }
+  | { event: "path"; data: PathInfo }
+  | { event: "paused" };
+export interface Received { resumed: number; downloaded: number }
+
+/** The mode comes from the ticket; the settings only say which relay and tor port to use. */
+export async function fetchOffer(ticket: string, directOnly: boolean, settings: NetSettings): Promise<Offer> {
+  if (!inApp()) return sampleOffer();
+  return invoke<Offer>("fetch_offer", { ticket, directOnly, settings });
+}
+
+export async function freeSpace(dest: string): Promise<number> {
+  return inApp() ? invoke<number>("free_space", { dest }) : 400e9;
+}
+
+export async function defaultDestination(): Promise<string> {
+  return inApp() ? downloadDir() : "/home/you/Downloads";
+}
+
+export async function acceptOffer(dest: string, onEvent: (e: TransferEvent) => void): Promise<Received> {
+  if (!inApp()) return sampleTransfer(onEvent);
+  const channel = new Channel<TransferEvent>();
+  channel.onmessage = onEvent;
+  return invoke<Received>("accept_offer", { dest, onEvent: channel });
+}
+
+export const cancelReceive = () => (inApp() ? invoke<void>("cancel_receive") : Promise.resolve());
+
+/** Decimal units, like the CLI. */
+export function human(bytes: number): string {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let v = bytes;
+  let u = 0;
+  while (v >= 1000 && u < units.length - 1) {
+    v /= 1000;
+    u++;
+  }
+  return u === 0 ? `${bytes} B` : `${v.toFixed(v < 10 ? 2 : v < 100 ? 1 : 0)} ${units[u]}`;
+}
+
+// shortcut: browser preview only (enter any ticket), a 12 GB offer filled at ~110 MB/s
+async function sampleOffer(): Promise<Offer> {
+  await new Promise((r) => setTimeout(r, 700));
+  const files = [
+    { name: "holiday/2026-08-14_family-holiday-lisbon-sintra-cascais_full-res-4k-raw-export_FINAL-v3.mkv", size: 9.2e9 },
+    { name: "holiday/day-2-sintra.mkv", size: 2.4e9 },
+    { name: "holiday/photos/IMG_0412.heic", size: 3.1e6 },
+    { name: "holiday/photos/IMG_0413.heic", size: 2.9e6 },
+    { name: "holiday/notes.txt", size: 4200 },
+  ];
+  const total = files.reduce((a, f) => a + f.size, 0);
+  return {
+    mode: "private",
+    fingerprint: "6IZQ-IB23-F65C-UWTP",
+    files,
+    emptyDirs: 1,
+    skipped: [{ path: "holiday/latest", reason: "symlink" }],
+    total,
+    spaceNeeded: total + total / 128 + 16e6,
+  };
+}
+
+async function sampleTransfer(onEvent: (e: TransferEvent) => void): Promise<Received> {
+  const offer = await sampleOffer();
+  onEvent({ event: "path", data: { direct: false, tor: false, ipv6: false, remote: "relay", rttMs: 41 } });
+  let bytes = 0;
+  return new Promise((resolve) => {
+    const t = setInterval(() => {
+      bytes = Math.min(offer.total, bytes + 11e6 * (0.8 + Math.random() * 0.4));
+      onEvent({ event: "progress", data: { bytes, total: offer.total } });
+      if (bytes >= offer.total) {
+        clearInterval(t);
+        resolve({ resumed: 0, downloaded: offer.total });
+      }
+    }, 100);
+  });
+}
+
+// shortcut: browser preview only (open /#sample-sharing), plays waiting -> connected -> finished
+async function sampleShare(mode: Mode, onActivity: (a: Activity) => void): Promise<ShareInfo> {
+  await new Promise((r) => setTimeout(r, 900));
+  onActivity({ requests: 0, done: 0 });
+  setTimeout(() => onActivity({ requests: 2, done: 0 }), 4000);
+  setTimeout(() => onActivity({ requests: 2, done: 1 }), 9000);
+  return {
+    ticket: "blobadh4enwdhuvpw6gl576aclunmhmwyo2heqkt47b2m6yncvv4kpyoqajdnb2hi4dthixs65ltmuys2mjoojswyylzfzxdaltjojxwqltmnfxgwlrpcuaaubiaakvmqayablkvsankzabqblaraaa2vsadacwbeaabvleagafmcmaadkwiamakyfaaagvmqayavqkqaankzabqbla",
+    skipped: [{ path: "holiday/latest", reason: "symlink" }],
+    mode,
+    fingerprint: "6IZQ-IB23-F65C-UWTP",
+  };
+}

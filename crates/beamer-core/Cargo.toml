@@ -1,0 +1,35 @@
+[package]
+name = "beamer-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+# Anonymous mode (T19, ADR-0005): experimental crate, kept optional so a break can't take down Fast/Private.
+tor = ["dep:iroh-tor-transport"]
+
+[dependencies]
+anyhow = "1.0.105"
+data-encoding = "2.11"
+fs4 = "1.1.1"
+iroh = "1.7"
+iroh-blobs = "0.105"
+# No releases yet: pinned commit (main, 2026-06-15, "iroh-1-0").
+iroh-tor-transport = { git = "https://github.com/n0-computer/iroh-tor-transport", rev = "55b19c567f63e265d206f5a40369ab9597ce602e", optional = true }
+n0-future = "0.3"
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+tokio = { version = "1.54.2", features = ["sync", "time", "rt", "macros"] }
+
+[dev-dependencies]
+# In-process relay with a self-signed cert, for the Private and own-relay tests (T16, T17).
+iroh = { version = "1.7", features = ["test-utils"] }
+# `CustomAddr` (a Tor ticket address) for net.rs's unit test; iroh only re-exports it behind an unstable feature.
+iroh-base = "1.7"
+# Only to read the negotiated key-exchange group in tests/handshake.rs (T15); same versions iroh uses.
+noq = { version = "=1.7.0", default-features = false, features = ["rustls"] }
+rustls = { version = "0.23", default-features = false }
+tempfile = "3.27.0"
+tokio = { version = "1.54.2", features = ["full"] }

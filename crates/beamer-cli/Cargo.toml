@@ -1,0 +1,25 @@
+[package]
+name = "beamer-cli"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "beamer"
+path = "src/main.rs"
+
+[features]
+default = ["tor"]
+# Anonymous mode; build with --no-default-features if iroh-tor-transport breaks.
+tor = ["beamer-core/tor"]
+
+[dependencies]
+anyhow = "1.0.105"
+beamer-core.workspace = true
+clap = { version = "4.6.10", features = ["derive"] }
+tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "signal"] }
+
+[dev-dependencies]
+tempfile = "3.27.0"

@@ -1,0 +1,127 @@
+#!/usr/bin/env bash
+# T09 / spec R4: beamer vs croc, magic-wormhole and sendme on the same file and disk.
+#
+#   scripts/bench                 # 10 GB, sender and receiver on this machine
+#   SIZE_GB=2 scripts/bench       # quicker
+#   REMOTE=me@other-host scripts/bench   # receiver runs over ssh (cross-network / LAN); tools must be on its PATH
+#
+# BENCH_DIR (default ~/.cache/beamer-bench) must be on a real disk, not tmpfs.
+# Measures: sender prep (start -> ticket/code printed), transfer (receiver start -> file written),
+# peak extra disk use on BENCH_DIR's filesystem during the run (local mode only), and checks the bytes.
+set -euo pipefail
+
+size_gb=${SIZE_GB:-10}
+dir=${BENCH_DIR:-$HOME/.cache/beamer-bench}
+remote=${REMOTE:-}
+root=$(cd "$(dirname "$0")/.." && pwd)
+beamer=$root/target/release/beamer
+export PATH="$HOME/go/bin:$HOME/.local/bin:$HOME/.cargo/bin:$PATH"
+
+cargo build -q --release -p beamer-cli --manifest-path "$root/Cargo.toml"
+mkdir -p "$dir"
+if [[ $(df --output=fstype "$dir" | tail -1) == tmpfs ]]; then
+    echo "BENCH_DIR $dir is tmpfs; pick a real disk" >&2
+    exit 1
+fi
+
+src=$dir/bench-${size_gb}g.bin
+bytes=$((size_gb * 1000 * 1000 * 1000))
+if [[ ! -f $src || $(stat -c %s "$src") -ne $bytes ]]; then
+    echo "writing $size_gb GB of random data to $src…" >&2
+    head -c "$bytes" /dev/urandom >"$src"
+fi
+name=$(basename "$src")
+[[ -n $remote ]] && src_hash=$(sha256sum "$src" | cut -d' ' -f1)
+
+now() { date +%s.%N; }
+beamer_cache=${XDG_CACHE_HOME:-$HOME/.cache}/beamer
+
+# Runs the receiver command in a fresh receive dir, here or on $REMOTE.
+rx_dir=
+receive() {
+    if [[ -n $remote ]]; then
+        ssh "$remote" "rm -rf ~/beamer-bench-rx && mkdir -p ~/beamer-bench-rx && cd ~/beamer-bench-rx && $1"
+    else
+        (cd "$rx_dir" && eval "$1")
+    fi
+}
+check() {
+    if [[ -n $remote ]]; then
+        [[ $(ssh "$remote" "sha256sum ~/beamer-bench-rx/$name" | cut -d' ' -f1) == "$src_hash" ]]
+    else
+        cmp -s "$src" "$rx_dir/$name"
+    fi
+}
+
+# wait_for <log> <regex> <pid>: prints the first match; fails if the sender exits or takes over 15 min to hash.
+wait_for() {
+    for _ in $(seq 4500); do
+        if m=$(grep -aoE "$2" "$1" | head -1) && [[ -n $m ]]; then
+            echo "$m"
+            return
+        fi
+        kill -0 "$3" 2>/dev/null || { echo "sender exited early; see $1" >&2; return 1; }
+        sleep 0.2
+    done
+    echo "sender never got ready; see $1" >&2
+    return 1
+}
+
+results=()
+# run <tool> <binary> <ready regex> <send command> <receive command, TOKEN = scraped ticket/code>
+run() {
+    local tool=$1 bin=$2 ready=$3 send_cmd=$4 recv_cmd=$5
+    command -v "$bin" >/dev/null || { results+=("$tool|not installed|||-|-"); return; }
+    rx_dir=$dir/rx-$tool
+    local work=$dir/tx-$tool log=$dir/$tool.log
+    rm -rf "$rx_dir" "$work" "$dir/peak" && mkdir -p "$rx_dir" "$work"
+    # Everything a tool writes: receive dir, sender cwd (sendme's store) and beamer's sender index.
+    # du, not df: btrfs updates df lazily.
+    (max=0; while :; do
+        u=$(du -sc -B1 "$rx_dir" "$work" "$beamer_cache" 2>/dev/null | tail -1 | cut -f1)
+        ((u > max)) && max=$u && echo "$max" >"$dir/peak"
+        sleep 0.2
+    done) &
+    local sampler=$!
+    local t0 t1 t2 token
+    echo "$tool: preparing…" >&2
+    t0=$(now)
+    (cd "$work" && exec bash -c "$send_cmd") >"$log" 2>&1 &
+    local sender=$!
+    if ! token=$(wait_for "$log" "$ready" "$sender"); then
+        kill "$sender" "$sampler" 2>/dev/null || true
+        results+=("$tool|sender failed|||-|FAIL")
+        return
+    fi
+    t1=$(now)
+    echo "$tool: sender ready, receiving…" >&2
+    timeout 30m bash -c "$(declare -f receive); remote=$(printf %q "$remote") rx_dir=$(printf %q "$rx_dir"); receive $(printf %q "${recv_cmd//TOKEN/$token}")" >>"$log" 2>&1 \
+        || echo "$tool: receiver failed or timed out, see $log" >&2
+    t2=$(now)
+    sleep 0.5
+    kill "$sender" "$sampler" 2>/dev/null || true
+    wait "$sender" "$sampler" 2>/dev/null || true
+    local ok=FAIL
+    check && ok=ok
+    local peak="-"
+    [[ -z $remote && -f $dir/peak ]] && peak=$(awk -v p="$(cat "$dir/peak")" -v b="$bytes" 'BEGIN { printf "%.2f GB (%+.1f%%)", p / 1e9, (p - b) * 100 / b }')
+    results+=("$tool|$(awk -v a="$t0" -v b="$t1" 'BEGIN { printf "%.1f s", b - a }')|$(awk -v a="$t1" -v b="$t2" 'BEGIN { printf "%.1f s", b - a }')|$(awk -v a="$t1" -v b="$t2" -v n="$bytes" 'BEGIN { printf "%.2f", n * 8 / (b - a) / 1e9 }')|$peak|$ok")
+    rm -rf "$rx_dir" "$work"
+}
+
+q() { printf %q "$1"; }
+code=beamer-bench-$$
+# Fixed codes for croc/wormhole so only the iroh tickets are scraped.
+run beamer   "$beamer" 'blob[a-z0-9]{20,}'  "$(q "$beamer") send $(q "$src")"               "$(q "$beamer") receive TOKEN --to . --yes"
+run sendme   sendme    'blob[a-z0-9]{20,}'  "sendme send $(q "$src")"                       "sendme receive TOKEN"
+run croc     croc      'Code is|Sending'    "CROC_SECRET=$code croc send $(q "$src")"        "CROC_SECRET=$code croc --yes --overwrite"
+# A fixed wormhole nameplate collides with strangers on the public server; scrape the allocated code.
+run wormhole wormhole  '[0-9]+-[a-z]+-[a-z]+' "wormhole send $(q "$src")"                   "wormhole receive --accept-file TOKEN"
+
+echo
+echo "$size_gb GB, $([[ -n $remote ]] && echo "receiver on $remote" || echo "same machine (loopback)"), disk: $(df --output=source "$dir" | tail -1)"
+printf '%-9s %-12s %-10s %-7s %-20s %s\n' tool "sender prep" transfer Gbit/s "peak disk vs file" bytes
+for r in "${results[@]}"; do
+    IFS='|' read -r tool prep xfer gbps peak ok <<<"$r"
+    printf '%-9s %-12s %-10s %-7s %-20s %s\n' "$tool" "$prep" "$xfer" "$gbps" "$peak" "$ok"
+done
