@@ -36,7 +36,9 @@ jobs:
           # 0.x versions are marked as pre-releases.
           case "$TAG" in v0.*) pre=--prerelease ;; *) pre= ;; esac
           gh release create "$TAG" --draft $pre --verify-tag --generate-notes --title "Beamer $TAG"
-          echo "id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$TAG\") | .id")" >> "$GITHUB_OUTPUT"
+          id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
+          test -n "$id"
+          echo "id=$id" >> "$GITHUB_OUTPUT"
 
   cli:
     name: CLI (${{ matrix.os }})
