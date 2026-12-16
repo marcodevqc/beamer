@@ -107,8 +107,8 @@ jobs:
         with:
           projectPath: apps/desktop
           tauriScript: pnpm tauri
+          # By id only: with tagName set, tauri-action looks the release up by tag, which can't find a draft.
           releaseId: ${{ needs.draft.outputs.release_id }}
-          tagName: ${{ github.ref_name }}
 
   publish:
     name: Checksums and publish
