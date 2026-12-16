@@ -109,6 +109,12 @@ fn visit(path: &Path, name: String, exclude: &[String], out: &mut Gathered) {
 
 /// Refuses lists that are unsafe or would collide once written (`A.txt` vs `a.txt`, file `a` vs folder `a/`).
 pub fn validate(files: &[&str], dirs: &[String]) -> Result<()> {
+    // The receiver's scratch store lives at <dest>/.beamer-partial: a sender name there could
+    // overwrite or (with Replace) delete the store's own files. Case-insensitive filesystems too.
+    let scratch = |name: &str| name.split(['/', '\\']).next().is_some_and(|s| s.eq_ignore_ascii_case(crate::transfer::PARTIAL_DIR));
+    if let Some(name) = files.iter().copied().chain(dirs.iter().map(String::as_str)).find(|n| scratch(n)) {
+        bail!("{name:?} is inside Beamer's own scratch folder");
+    }
     let probe = Path::new("x");
     let mut file_keys = HashSet::new();
     let mut dir_keys = HashSet::new();
@@ -146,6 +152,10 @@ mod tests {
         assert!(validate(&["../evil"], &[]).is_err());
         assert!(validate(&[], &["a/../../x".into()]).is_err());
         assert!(validate(&[MANIFEST_NAME], &[]).is_err(), "manifest name is never a file");
+        assert!(validate(&[".beamer-partial/blobs.db"], &[]).is_err(), "never into the scratch store");
+        assert!(validate(&[".Beamer-Partial"], &[]).is_err(), "case-insensitive");
+        assert!(validate(&[], &[".beamer-partial".into()]).is_err());
+        assert!(validate(&["docs/.beamer-partial"], &[]).is_ok(), "only at the top");
     }
 
     #[cfg(unix)]
