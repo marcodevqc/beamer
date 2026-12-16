@@ -282,3 +282,50 @@ async fn text_share_arrives_with_the_offer() {
     assert!(offer.text.is_none());
     assert!(receiver.take_text(&offer).await.is_err());
 }
+
+/// A file already in the destination: refuse (default), replace it, or keep both.
+#[tokio::test]
+async fn existing_files_refuse_replace_or_keep_both() {
+    use beamer_core::transfer::OnClash;
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    std::fs::create_dir_all(src.join("docs")).unwrap();
+    std::fs::write(src.join("docs/a.txt"), b"new").unwrap();
+    std::fs::write(src.join("docs/b.txt"), b"bee").unwrap();
+    let sender = Sender::new(endpoint().await, &tmp.path().join("store")).await.unwrap();
+    let share = sender.share(&[src.join("docs")], true, &[]).await.unwrap();
+    let receiver = Receiver::new(endpoint().await);
+    let offer = receiver.fetch_offer(share.ticket.clone()).await.unwrap();
+
+    let old = |name: &str| {
+        let dest = tmp.path().join(name);
+        std::fs::create_dir_all(dest.join("docs")).unwrap();
+        std::fs::write(dest.join("docs/a.txt"), b"old").unwrap();
+        dest
+    };
+    let read = |p: std::path::PathBuf| std::fs::read_to_string(p).unwrap();
+
+    let refuse = old("refuse");
+    assert_eq!(offer.existing(&refuse), 1);
+    let err = receiver.accept(&offer, &refuse, |_| {}).await.unwrap_err();
+    assert!(err.to_string().contains("already exists"), "{err}");
+    assert_eq!(read(refuse.join("docs/a.txt")), "old");
+    assert!(!refuse.join("docs/b.txt").exists(), "nothing written");
+
+    let replace = old("replace");
+    receiver.clone().on_clash(OnClash::Replace).accept(&offer, &replace, |_| {}).await.unwrap();
+    assert_eq!(read(replace.join("docs/a.txt")), "new");
+    assert_eq!(read(replace.join("docs/b.txt")), "bee");
+
+    let both = old("both");
+    receiver.clone().on_clash(OnClash::KeepBoth).accept(&offer, &both, |_| {}).await.unwrap();
+    assert_eq!(read(both.join("docs/a.txt")), "old");
+    assert_eq!(read(both.join("docs/a (1).txt")), "new");
+    assert_eq!(read(both.join("docs/b.txt")), "bee");
+
+    // Replace never removes a folder.
+    let folder = tmp.path().join("folder");
+    std::fs::create_dir_all(folder.join("docs/a.txt")).unwrap();
+    let err = receiver.clone().on_clash(OnClash::Replace).accept(&offer, &folder, |_| {}).await.unwrap_err();
+    assert!(err.to_string().contains("is a folder"), "{err}");
+}

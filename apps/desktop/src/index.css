@@ -121,8 +121,13 @@ body { background: var(--color-paper); color: var(--color-ink-2); }
 .status { display: flex; flex-direction: column; gap: var(--space-xs); }
 .status .well-title, .status .well-line { max-width: none; }
 .status .well-line[role="alert"] { color: var(--color-error); }
-.well[data-state="text"] { justify-content: flex-start; padding-block: var(--space-md); text-align: left; }
-.well-scroll { display: flex; flex-direction: column; gap: var(--space-md); width: 100%; min-height: 0; overflow-y: auto; }
+.well[data-state="text"] { text-align: left; }
+.well[data-state="text"], .well[data-state="selected"] { justify-content: flex-start; padding-block: var(--space-md); }
+/* A grid item's min-height is auto: without this the panel outgrows its row instead of letting the well scroll. */
+.home > .panel { min-height: 0; }
+/* Scrolls when the content outgrows a short window; centred while it fits. */
+.well-scroll { display: flex; flex-direction: column; align-items: center; justify-content: safe center; gap: var(--space-md); width: 100%; min-height: 0; flex: 1; overflow-y: auto; }
+.well[data-state="text"] .well-scroll { align-items: stretch; justify-content: flex-start; }
 .message-input { width: 100%; min-height: 96px; padding: var(--space-sm) var(--space-md); border: var(--rule-hair) solid var(--color-muted-2); border-radius: 0; background: var(--color-paper-3); color: var(--color-ink); font: 400 var(--text-sm)/1.65 var(--font-outlier); text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; resize: vertical; transition: border-color var(--dur-micro) var(--ease-out); }
 .message-input:hover { border-color: var(--color-muted); }
 .message-input::placeholder { color: var(--color-muted-2); opacity: 1; }

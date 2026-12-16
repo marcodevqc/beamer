@@ -1,8 +1,8 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, Copy, FolderOpen } from "lucide-react";
 import {
-  MODE_LABEL, acceptOffer, cancelReceive, defaultDestination, fetchOffer, freeSpace, human, leaveReceive, pickPaths, takeText,
-  type NetSettings, type Offer, type PathInfo, type Received,
+  MODE_LABEL, acceptOffer, cancelReceive, defaultDestination, existingFiles, fetchOffer, freeSpace, human, leaveReceive, pickPaths, takeText,
+  type NetSettings, type Offer, type OnClash, type PathInfo, type Received,
 } from "../../lib/engine";
 
 type Live = { bytes: number; total: number; path: PathInfo | null; paused: boolean };
@@ -11,7 +11,7 @@ type Phase =
   | { kind: "offer"; offer: Offer }
   | { kind: "transfer"; offer: Offer; dest: string }
   | { kind: "done"; offer: Offer; dest: string; received: Received; secs: number }
-  | { kind: "failed"; message: string; offer?: Offer; dest?: string };
+  | { kind: "failed"; message: string; offer?: Offer; dest?: string; onClash?: OnClash };
 
 const SHOWN_FILES = 500;
 const baseName = (p: string) => p.split("/").filter(Boolean).pop() ?? p;
@@ -38,17 +38,17 @@ export function ReceiveFlow({ ticket, directOnly, net, onClose }: Props) {
   }, [ticket, directOnly]);
 
   // Started from the click, not an effect: a second accept on the same folder must never run.
-  const accept = (offer: Offer, dest: string) => {
+  const accept = (offer: Offer, dest: string, onClash: OnClash) => {
     setLive({ bytes: 0, total: offer.total, path: null, paused: false });
     setPhase({ kind: "transfer", offer, dest });
     const started = performance.now();
-    acceptOffer(dest, (e) => {
+    acceptOffer(dest, onClash, (e) => {
       if (e.event === "progress") setLive((l) => ({ ...l, ...e.data, paused: false }));
       else if (e.event === "path") setLive((l) => ({ ...l, path: e.data }));
       else setLive((l) => ({ ...l, paused: true }));
     }).then(
       (received) => setPhase({ kind: "done", offer, dest, received, secs: (performance.now() - started) / 1000 }),
-      (e) => setPhase({ kind: "failed", message: String(e), offer, dest }),
+      (e) => setPhase({ kind: "failed", message: String(e), offer, dest, onClash }),
     );
   };
 
@@ -64,13 +64,13 @@ export function ReceiveFlow({ ticket, directOnly, net, onClose }: Props) {
       );
     case "offer":
       if (phase.offer.text !== null) return <TextScreen offer={phase.offer} text={phase.offer.text} onClose={onClose} />;
-      return <OfferScreen offer={phase.offer} onAccept={(dest) => accept(phase.offer, dest)} onDecline={onClose} />;
+      return <OfferScreen offer={phase.offer} onAccept={(dest, onClash) => accept(phase.offer, dest, onClash)} onDecline={onClose} />;
     case "transfer":
       return <TransferScreen offer={phase.offer} dest={phase.dest} live={live} />;
     case "done":
       return <DoneScreen {...phase} onClose={onClose} />;
     case "failed": {
-      const { offer, dest } = phase;
+      const { offer, dest, onClash = "refuse" } = phase;
       return (
         <main className="split">
           <section className="panel">
@@ -78,7 +78,7 @@ export function ReceiveFlow({ ticket, directOnly, net, onClose }: Props) {
             <Status title={offer ? "Transfer stopped" : "Couldn’t open this ticket"} line={phase.message} alert />
             {offer && dest && (
               <div className="flex flex-wrap gap-3">
-                <button type="button" className="btn btn--primary" onClick={() => accept(offer, dest)}>Resume</button>
+                <button type="button" className="btn btn--primary" onClick={() => accept(offer, dest, onClash)}>Resume</button>
               </div>
             )}
           </section>
@@ -153,9 +153,15 @@ function TextScreen({ offer, text, onClose }: { offer: Offer; text: string; onCl
   );
 }
 
-function OfferScreen({ offer, onAccept, onDecline }: { offer: Offer; onAccept: (dest: string) => void; onDecline: () => void }) {
+const CLASH: { value: OnClash; name: string; line: string }[] = [
+  { value: "keepBoth", name: "Keep both", line: "Yours stay as they are; the new ones are saved as name (1)." },
+  { value: "replace", name: "Replace", line: "Yours are deleted once the new files have fully arrived and checked out." },
+];
+
+function OfferScreen({ offer, onAccept, onDecline }: { offer: Offer; onAccept: (dest: string, onClash: OnClash) => void; onDecline: () => void }) {
   const [dest, setDest] = useState<string | null>(null);
-  const [space, setSpace] = useState<{ dest: string; free: number } | null>(null);
+  const [space, setSpace] = useState<{ dest: string; free: number; existing: number } | null>(null);
+  const [onClash, setOnClash] = useState<OnClash>("keepBoth");
   const [problem, setProblem] = useState<string | null>(null);
   // Bumped on every pick so re-choosing the same folder (after freeing space) checks again.
   const [picks, setPicks] = useState(0);
@@ -167,8 +173,8 @@ function OfferScreen({ offer, onAccept, onDecline }: { offer: Offer; onAccept: (
   useEffect(() => {
     if (!dest) return;
     let on = true;
-    freeSpace(dest).then(
-      (free) => on && setSpace({ dest, free }),
+    Promise.all([freeSpace(dest), existingFiles(dest)]).then(
+      ([free, existing]) => on && setSpace({ dest, free, existing }),
       (e) => on && setProblem(`Can’t use this folder: ${String(e)}`),
     );
     return () => {
@@ -186,6 +192,7 @@ function OfferScreen({ offer, onAccept, onDecline }: { offer: Offer; onAccept: (
   };
 
   const free = space && space.dest === dest ? space.free : null;
+  const existing = space && space.dest === dest ? space.existing : 0;
   const fits = free !== null && free >= offer.spaceNeeded;
   const count = `${offer.files.length} ${offer.files.length === 1 ? "file" : "files"}`;
 
@@ -237,8 +244,24 @@ function OfferScreen({ offer, onAccept, onDecline }: { offer: Offer; onAccept: (
                   : `Not enough space: needs ${human(offer.spaceNeeded)}, ${human(free)} free. Choose another folder.`)}
           </p>
         </div>
+        {existing > 0 && (
+          <fieldset className="modes" aria-describedby={`${id}-clash`}>
+            <legend className="field-label">
+              {existing === 1 ? "1 file is" : `${existing} files are`} already in this folder
+            </legend>
+            <div className="modes-row">
+              {CLASH.map((c) => (
+                <label key={c.value} className="mode-option">
+                  <input type="radio" name={`${id}-clash`} value={c.value} checked={onClash === c.value} onChange={() => setOnClash(c.value)} />
+                  <span>{c.name}</span>
+                </label>
+              ))}
+            </div>
+            <p id={`${id}-clash`} className="helper">{CLASH.find((c) => c.value === onClash)?.line}</p>
+          </fieldset>
+        )}
         <div className="mt-auto flex flex-wrap gap-3">
-          <button type="button" className="btn btn--primary" disabled={!fits || !dest} onClick={() => dest && onAccept(dest)}>
+          <button type="button" className="btn btn--primary" disabled={!fits || !dest} onClick={() => dest && onAccept(dest, existing > 0 ? onClash : "refuse")}>
             Accept and download
           </button>
           <button type="button" className="btn btn--text" onClick={onDecline}>Decline</button>

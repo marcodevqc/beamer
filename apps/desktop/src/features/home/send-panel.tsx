@@ -13,6 +13,8 @@ export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare
   const [paths, setPaths] = useState<string[]>([]);
   // null: not writing a message.
   const [text, setText] = useState<string | null>(null);
+  const [exclude, setExclude] = useState("");
+  const excludeId = useId();
   const [mode, setMode] = useState<Mode>(defaultMode);
   const [dragging, setDragging] = useState(false);
   const state: BedState = dragging ? "dragging" : paths.length ? "selected" : text !== null ? "text" : "idle";
@@ -58,6 +60,7 @@ export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare
       <div className="well" data-state={state}>
         {state === "selected" ? (
           <>
+            <div className="well-scroll">
             <p className="well-title">
               {paths.length === 1 ? baseName(paths[0]) : `${paths.length} items ready`}
             </p>
@@ -69,10 +72,32 @@ export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare
                 {paths.length > 4 && <li>and {paths.length - 4} more</li>}
               </ul>
             )}
+            <details className="skipped w-full text-left">
+              <summary>Leave some out{exclude.trim() && `: ${exclude.trim()}`}</summary>
+              <div className="field mt-2">
+              <label className="field-label" htmlFor={excludeId}>Names to leave out</label>
+              <input
+                id={excludeId}
+                className="text-input"
+                value={exclude}
+                onChange={(e) => setExclude(e.target.value)}
+                placeholder=".git, node_modules, *.tmp"
+                aria-describedby={`${excludeId}-help`}
+                spellCheck={false}
+                autoComplete="off"
+              />
+              <p className="helper" id={`${excludeId}-help`}>Files or folders inside what you picked, comma-separated. *.tmp matches by ending.</p>
+              </div>
+            </details>
             <ModePicker legend="How to send" value={mode} onChange={setMode} />
             {mode === "anonymous" && <TorSpeedNotice />}
+            </div>
             <div className="flex flex-wrap justify-center gap-3">
-              <button type="button" className="btn btn--primary" onClick={() => onShare({ kind: "files", paths }, mode)}>
+              <button
+                type="button"
+                className="btn btn--primary"
+                onClick={() => onShare({ kind: "files", paths, exclude: exclude.split(",").map((s) => s.trim()).filter(Boolean) }, mode)}
+              >
                 Start sharing
               </button>
               <button type="button" className="btn btn--text" onClick={() => setPaths([])}>
@@ -81,7 +106,8 @@ export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare
             </div>
           </>
         ) : state === "text" ? (
-          <div className="well-scroll">
+          <>
+            <div className="well-scroll">
             <div className="field w-full">
               <label className="field-label" htmlFor={textId}>Message</label>
               <textarea
@@ -103,6 +129,7 @@ export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare
             </div>
             <ModePicker legend="How to send" value={mode} onChange={setMode} />
             {mode === "anonymous" && <TorSpeedNotice />}
+            </div>
             <div className="flex flex-wrap justify-center gap-3">
               <button
                 type="button"
@@ -116,7 +143,7 @@ export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare
                 Cancel
               </button>
             </div>
-          </div>
+          </>
         ) : (
           <>
             <span className="well-mark" aria-hidden="true"><ArrowUpFromLine size={24} strokeWidth={1.5} /></span>

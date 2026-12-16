@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use beamer_core::manifest::Skipped;
 use beamer_core::net::{self, Mode, Net};
-use beamer_core::transfer::{self, Event, Offer, Receiver, Sender, Share, fingerprint};
+use beamer_core::transfer::{self, Event, Offer, OnClash, Receiver, Sender, Share, fingerprint};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Manager, RunEvent, State, ipc::Channel};
 use tokio::sync::Mutex;
@@ -100,7 +100,7 @@ impl NetSettings {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum What {
-    Files { paths: Vec<PathBuf> },
+    Files { paths: Vec<PathBuf>, exclude: Vec<String> },
     Text { text: String },
 }
 
@@ -134,7 +134,7 @@ async fn start_share(
     }
     let sender = &engine.sender.as_ref().expect("bound above").1;
     let share = match what {
-        What::Files { paths } => sender.share(&paths, keep_sharing, &[]).await,
+        What::Files { paths, exclude } => sender.share(&paths, keep_sharing, &exclude).await,
         What::Text { text } => sender.share_text(text, keep_sharing).await,
     }
     .map_err(err)?;
@@ -225,15 +225,24 @@ fn free_space(dest: PathBuf) -> Result<u64, String> {
     transfer::available_space(&dest).map_err(err)
 }
 
+/// How many offered files are already in `dest`, so the Offer screen can ask replace or keep both.
+#[tauri::command]
+async fn existing_files(engine: State<'_, Mutex<Engine>>, dest: PathBuf) -> Result<usize, String> {
+    let engine = engine.lock().await;
+    let (_, offer) = engine.offer.as_ref().ok_or("No offer; open the ticket again.")?;
+    Ok(offer.existing(&dest))
+}
+
 /// Downloads the last fetched offer into `dest`; re-running with the same ticket and folder resumes.
 #[tauri::command]
-async fn accept_offer(engine: State<'_, Mutex<Engine>>, dest: PathBuf, on_event: Channel<TransferEvent>) -> Result<ReceivedView, String> {
+async fn accept_offer(engine: State<'_, Mutex<Engine>>, dest: PathBuf, on_clash: OnClash, on_event: Channel<TransferEvent>) -> Result<ReceivedView, String> {
     let Some((receiver, offer)) = engine.lock().await.offer.clone() else {
         return Err("No offer to accept; open the ticket again.".into());
     };
     let task = tokio::spawn(async move {
         let mut sent = None::<Instant>;
         receiver
+            .on_clash(on_clash)
             .accept(&offer, &dest, |event| {
                 let out = match event {
                     // At most 10 progress events a second over IPC, always the last one.
@@ -297,7 +306,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(Engine::default()))
-        .invoke_handler(tauri::generate_handler![start_share, set_keep_sharing, stop_share, fetch_offer, free_space, accept_offer, take_text, cancel_receive, leave_receive])
+        .invoke_handler(tauri::generate_handler![start_share, set_keep_sharing, stop_share, fetch_offer, free_space, existing_files, accept_offer, take_text, cancel_receive, leave_receive])
         .build(tauri::generate_context!())
         .expect("error while building Beamer")
         .run(|app, event| {

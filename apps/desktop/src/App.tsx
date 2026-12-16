@@ -12,7 +12,7 @@ import { SettingsScreen } from "./features/settings/settings-screen";
 // Browser preview can't pick real files; /#sample-sharing shows the Sharing screen with sample data.
 const previewShare: Share | null =
   !inApp() && location.hash === "#sample-sharing"
-    ? { what: { kind: "files", paths: ["/home/you/Videos/2026-08-14_family-holiday-lisbon-sintra-cascais_full-res-4k-raw-export_FINAL-v3.mkv"] }, mode: "private" }
+    ? { what: { kind: "files", paths: ["/home/you/Videos/2026-08-14_family-holiday-lisbon-sintra-cascais_full-res-4k-raw-export_FINAL-v3.mkv"], exclude: [] }, mode: "private" }
     : null;
 
 type Share = { what: What; mode: Mode };

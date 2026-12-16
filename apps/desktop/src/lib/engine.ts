@@ -50,7 +50,7 @@ export interface Activity { connected: boolean; done: number }
 export interface NetSettings { relay: string; torPort: number }
 
 /** What a share carries: files and folders, or a text message (≤ MAX_TEXT_BYTES, read with the offer). */
-export type What = { kind: "files"; paths: string[] } | { kind: "text"; text: string };
+export type What = { kind: "files"; paths: string[]; exclude: string[] } | { kind: "text"; text: string };
 export const MAX_TEXT_BYTES = 1 << 20; // same as beamer-core's manifest::MAX_TEXT_BYTES
 
 export const MODE_LABEL: Record<Mode, string> = { fast: "Fast", private: "Private", anonymous: "Anonymous, through Tor" };
@@ -106,11 +106,19 @@ export async function defaultDestination(): Promise<string> {
   return inApp() ? downloadDir() : "/home/you/Downloads";
 }
 
-export async function acceptOffer(dest: string, onEvent: (e: TransferEvent) => void): Promise<Received> {
+/** What to do with offered files already in the destination; "refuse" is only right when there are none. */
+export type OnClash = "refuse" | "replace" | "keepBoth";
+
+/** Offered files already in `dest`. */
+export async function existingFiles(dest: string): Promise<number> {
+  return inApp() ? invoke<number>("existing_files", { dest }) : 2;
+}
+
+export async function acceptOffer(dest: string, onClash: OnClash, onEvent: (e: TransferEvent) => void): Promise<Received> {
   if (!inApp()) return sampleTransfer(onEvent);
   const channel = new Channel<TransferEvent>();
   channel.onmessage = onEvent;
-  return invoke<Received>("accept_offer", { dest, onEvent: channel });
+  return invoke<Received>("accept_offer", { dest, onClash, onEvent: channel });
 }
 
 /** Tells the sender the text arrived (a one-time share then closes). */

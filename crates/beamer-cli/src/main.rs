@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use beamer_core::net::{self, Mode, Net, RelayUrl};
-use beamer_core::transfer::{Event, Offer, PathInfo, Receiver, Sender, available_space, fingerprint, parse_ticket};
+use beamer_core::transfer::{Event, Offer, OnClash, PathInfo, Receiver, Sender, available_space, fingerprint, parse_ticket};
 use clap::{Args, CommandFactory, Parser, Subcommand};
 
 #[derive(Parser)]
@@ -55,6 +55,12 @@ enum Command {
         /// Never let file data go through a relay; fail if no direct path is found.
         #[arg(long)]
         direct_only: bool,
+        /// Replace files that already exist in the destination (once the new ones are verified).
+        #[arg(long, conflicts_with = "keep_both")]
+        overwrite: bool,
+        /// Keep files that already exist; save the new ones as `name (1).ext`.
+        #[arg(long)]
+        keep_both: bool,
         #[command(flatten)]
         net: NetArgs,
     },
@@ -109,7 +115,16 @@ async fn main() {
             std::io::stdout().write_all(&script).ok();
             Ok(())
         }
-        Command::Receive { ticket, to, yes, direct_only, net } => receive(&ticket, &to, yes, direct_only, net).await,
+        Command::Receive { ticket, to, yes, direct_only, overwrite, keep_both, net } => {
+            let on_clash = if overwrite {
+                OnClash::Replace
+            } else if keep_both {
+                OnClash::KeepBoth
+            } else {
+                OnClash::Refuse
+            };
+            receive(&ticket, &to, yes, direct_only, on_clash, net).await
+        }
     };
     if let Err(e) = result {
         eprintln!("error: {e:#}");
@@ -192,12 +207,12 @@ async fn serve(sender: &Sender, what: &What, text: Option<String>, keep_sharing:
     }
 }
 
-async fn receive(ticket: &str, dest: &Path, yes: bool, direct_only: bool, net: NetArgs) -> Result<()> {
+async fn receive(ticket: &str, dest: &Path, yes: bool, direct_only: bool, on_clash: OnClash, net: NetArgs) -> Result<()> {
     let ticket = parse_ticket(ticket)?;
     // Same mode as the sender: a Private or Anonymous share is never fetched over a direct path (R15).
     let mode = Mode::of(ticket.addr());
     eprintln!("{}", describe(mode));
-    let receiver = Receiver::new(net::bind(&net.net(mode)).await?).direct_only(direct_only);
+    let receiver = Receiver::new(net::bind(&net.net(mode)).await?).direct_only(direct_only).on_clash(on_clash);
     eprintln!("Connecting{}…", if direct_only { " (direct only, up to 30 s)" } else { "" });
     let offer = receiver
         .fetch_offer(ticket)
@@ -218,6 +233,18 @@ async fn receive(ticket: &str, dest: &Path, yes: bool, direct_only: bool, net: N
     let free = available_space(dest)?;
     if free < offer.space_needed() {
         bail!("not enough free space in {}: needs {}, {} free", dest.display(), human(offer.space_needed()), human(free));
+    }
+    match offer.existing(dest) {
+        0 => {}
+        n if on_clash == OnClash::Refuse => {
+            let files = if n == 1 { "1 file is" } else { &format!("{n} files are") };
+            bail!("{files} already in {}: add --overwrite or --keep-both", dest.display())
+        }
+        n => eprintln!(
+            "{n} file(s) already in {}: {}",
+            dest.display(),
+            if on_clash == OnClash::Replace { "they will be replaced" } else { "keeping both" }
+        ),
     }
     if !yes && !confirm(&format!("Save to {}? [y/N] ", dest.display()))? {
         bail!("declined");

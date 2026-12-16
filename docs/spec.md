@@ -67,11 +67,12 @@ Send files of any size (500 GB+) between two computers on different networks. En
 | Send a text message, read with the offer, never written to disk (CLI stdin/stdout too) | croc / wormhole `--text`, LocalSend messages | T20 ✓ |
 | Leave out files by name (`--exclude .git,'*.tmp'`) | croc `--exclude` | T20 ✓ |
 | Terminal QR (`--qr`) and shell completions | croc `--qr`; wormhole completions | T20 ✓ |
+| Existing files: asked before any data moves; replace only after the new file is verified, or keep both | croc `--overwrite` | T22 ✓ |
 
 ## Surfaces
 
 - **beamer-core** (Rust lib): everything above, no UI. Async API; progress arrives through a callback the CLI turns into a progress bar and the desktop forwards over a Tauri channel.
-- **beamer-cli**: `beamer send <paths…> [--keep-sharing] [--exclude <names>] [--qr]`, `beamer send --text <text|->`, `beamer completions <shell>`, `beamer receive <ticket> [--to <dir>] [--yes] [--direct-only]`. Plain progress bar.
+- **beamer-cli**: `beamer send <paths…> [--keep-sharing] [--exclude <names>] [--qr]`, `beamer send --text <text|->`, `beamer completions <shell>`, `beamer receive <ticket> [--to <dir>] [--yes] [--direct-only] [--overwrite | --keep-both]`. Plain progress bar.
 - **desktop** (Tauri v2 + React/TS + Tailwind v4 + shadcn/ui + Motion + Lucide): dark "instrument" aesthetic — live throughput graph, monospace numerics, one accent, path badge front and centre. Screens: Home (Send / Receive), Sharing (ticket + QR + live peers), Offer (accept/reject), Transfer (live), Done, Settings (direct-only, keep-sharing default).
 
 ## Platforms and release

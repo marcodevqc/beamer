@@ -275,6 +275,11 @@ impl Offer {
         let total = self.total_size();
         total.saturating_add(total / 128).saturating_add(16 << 20)
     }
+
+    /// Offered files already in `dest`, so the UI can ask (see `OnClash`) before anything downloads.
+    pub fn existing(&self, dest: &Path) -> usize {
+        self.files.iter().filter(|f| safe_join(dest, &f.name).is_ok_and(|t| t.symlink_metadata().is_ok())).count()
+    }
 }
 
 /// Free bytes on the filesystem holding `dest`, for the Accept preflight (R11).
@@ -362,11 +367,30 @@ async fn wait_direct(conn: &Connection) -> Result<()> {
 pub struct Receiver {
     endpoint: Endpoint,
     direct_only: bool,
+    on_clash: OnClash,
+}
+
+/// What `accept` does when a file it would write is already in the destination.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum OnClash {
+    /// Stop before any data moves (the default).
+    #[default]
+    Refuse,
+    /// Replace the existing file once the new one is fully downloaded and verified. Never a folder.
+    Replace,
+    /// Save the new file as `name (1).ext`, leaving the existing one alone.
+    KeepBoth,
 }
 
 impl Receiver {
     pub fn new(endpoint: Endpoint) -> Self {
-        Self { endpoint, direct_only: false }
+        Self { endpoint, direct_only: false, on_clash: OnClash::Refuse }
+    }
+
+    pub fn on_clash(mut self, on_clash: OnClash) -> Self {
+        self.on_clash = on_clash;
+        self
     }
 
     /// R6: no blob request (offer included) goes out until the selected path is a direct IP path.
@@ -436,17 +460,27 @@ impl Receiver {
         ensure!(offer.text.is_none(), "this share is a text message: read it with take_text, nothing to save");
         let dest = std::path::absolute(dest)?;
         ensure!(dest.is_dir(), "{} is not a folder", dest.display());
-        let targets = offer
+        let mut targets = offer
             .files
             .iter()
-            .map(|f| {
-                let target = safe_join(&dest, &f.name).with_context(|| format!("unsafe file name {:?}", f.name))?;
-                // shortcut: refuse instead of rename/overwrite prompts; the receive UI (T12) asks.
-                // A crash between two renames at the very end also lands here on resume.
-                ensure!(!target.exists(), "{} already exists", target.display());
-                Ok(target)
-            })
+            .map(|f| safe_join(&dest, &f.name).with_context(|| format!("unsafe file name {:?}", f.name)))
             .collect::<Result<Vec<_>>>()?;
+        // Every name this offer writes, so a "keep both" name never lands on another file of the same offer.
+        let mut planned: HashSet<PathBuf> = targets.iter().cloned().collect();
+        for target in &mut targets {
+            // symlink_metadata: a symlink counts as there, and is never followed.
+            let Ok(meta) = target.symlink_metadata() else { continue };
+            match self.on_clash {
+                // A crash between two exports at the very end also lands here on resume.
+                OnClash::Refuse => anyhow::bail!("{} already exists: choose to replace it or keep both", target.display()),
+                OnClash::Replace => ensure!(!meta.is_dir(), "{} is a folder: only files are replaced", target.display()),
+                // shortcut: a resume after a crash mid-export keeps both again (`x (2)`), fine until it bites.
+                OnClash::KeepBoth => {
+                    *target = free_name(target, &planned);
+                    planned.insert(target.clone());
+                }
+            }
+        }
         let dirs = offer
             .dirs
             .iter()
@@ -455,7 +489,10 @@ impl Receiver {
 
         let store = FsStore::load(dest.join(PARTIAL_DIR)).await?;
         let result = match self.connect(&offer.ticket).await {
-            Ok(conn) => download(&store, conn, self.direct_only, offer, &dest, &targets, &mut on_event).await,
+            Ok(conn) => {
+                let replace = self.on_clash == OnClash::Replace;
+                download(&store, conn, self.direct_only, replace, offer, &dest, &targets, &mut on_event).await
+            }
             Err(e) => Err(e),
         };
         store.shutdown().await?;
@@ -488,10 +525,22 @@ impl Receiver {
     }
 }
 
+/// `name (1).ext`, `name (2).ext`, …: the first that is neither on disk nor planned.
+fn free_name(target: &Path, planned: &HashSet<PathBuf>) -> PathBuf {
+    let stem = target.file_stem().unwrap_or_default().to_string_lossy();
+    let ext = target.extension().map(|e| format!(".{}", e.to_string_lossy())).unwrap_or_default();
+    (1..)
+        .map(|i| target.with_file_name(format!("{stem} ({i}){ext}")))
+        .find(|p| p.symlink_metadata().is_err() && !planned.contains(p))
+        .expect("some number is free")
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn download(
     store: &FsStore,
     conn: Connection,
     direct_only: bool,
+    replace: bool,
     offer: &Offer,
     dest: &Path,
     targets: &[PathBuf],
@@ -566,6 +615,10 @@ async fn download(
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
+        // Only now, with the new file verified: the old one goes (a symlink is removed, not followed).
+        if replace && target.symlink_metadata().is_ok_and(|m| !m.is_dir()) {
+            std::fs::remove_file(target)?;
+        }
         store
             .blobs()
             .export_with_opts(ExportOptions { hash: *hash, mode: ExportMode::TryReference, target: target.clone() })
@@ -577,6 +630,16 @@ async fn download(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn free_name_skips_disk_and_planned_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let a = tmp.path().join("a.tar.gz");
+        std::fs::write(tmp.path().join("a.tar (1).gz"), b"").unwrap();
+        let planned = HashSet::from([tmp.path().join("a.tar (2).gz")]);
+        assert_eq!(free_name(&a, &planned), tmp.path().join("a.tar (3).gz"));
+        assert_eq!(free_name(&tmp.path().join(".env"), &planned), tmp.path().join(".env (1)"));
+    }
 
     #[test]
     fn fingerprint_is_stable_short_and_per_id() {
