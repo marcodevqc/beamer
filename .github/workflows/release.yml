@@ -52,13 +52,28 @@ jobs:
             target: x86_64-unknown-linux-gnu
           - os: windows-latest
             target: x86_64-pc-windows-msvc
+          # One binary for Apple Silicon and Intel.
+          - os: macos-latest
+            target: universal-apple-darwin
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.rust_targets }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Build
-        run: cargo build --release --locked -p beamer-cli
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = macOS ]; then
+            cargo build --release --locked -p beamer-cli --target aarch64-apple-darwin
+            cargo build --release --locked -p beamer-cli --target x86_64-apple-darwin
+            mkdir -p target/release
+            lipo -create -output target/release/beamer target/aarch64-apple-darwin/release/beamer target/x86_64-apple-darwin/release/beamer
+          else
+            cargo build --release --locked -p beamer-cli
+          fi
       - name: Package and upload
         shell: bash
         run: |
@@ -81,7 +96,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-22.04, windows-latest]
+        include:
+          - os: ubuntu-22.04
+          - os: windows-latest
+          - os: macos-latest
+            rust_targets: aarch64-apple-darwin,x86_64-apple-darwin
+            args: --target universal-apple-darwin
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -91,6 +111,8 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: ${{ matrix.rust_targets }}
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
         with:
@@ -102,13 +124,17 @@ jobs:
           cache-dependency-path: apps/desktop/pnpm-lock.yaml
       - run: pnpm install --frozen-lockfile
         working-directory: apps/desktop
-      # shortcut: unsigned (Windows SmartScreen warns); add a code-signing certificate before a stable release.
+      # shortcut: no Windows certificate (SmartScreen warns) and only an ad-hoc macOS signature
+      # (Gatekeeper asks once in Privacy & Security); get real certificates before a stable release.
       - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
         env:
           GITHUB_TOKEN: ${{ github.token }}
+          # Ad-hoc: without any signature Apple Silicon reports a downloaded app as "damaged".
+          APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
         with:
           projectPath: apps/desktop
           tauriScript: pnpm tauri
+          args: ${{ matrix.args }}
           # By id only: with tagName set, tauri-action looks the release up by tag, which can't find a draft.
           releaseId: ${{ needs.draft.outputs.release_id }}
 
