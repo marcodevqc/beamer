@@ -309,6 +309,7 @@ async fn existing_files_refuse_replace_or_keep_both() {
     assert!(err.to_string().contains("already exists"), "{err}");
     assert_eq!(read(refuse.join("docs/a.txt")), "old");
     assert!(!refuse.join("docs/b.txt").exists(), "nothing written");
+    assert!(!refuse.join(PARTIAL_DIR).exists(), "no scratch folder left behind");
 
     let replace = old("replace");
     receiver.clone().on_clash(OnClash::Replace).accept(&offer, &replace, |_| {}).await.unwrap();
@@ -381,7 +382,7 @@ async fn in_place_files_links_out_and_files_in_the_way() {
         })
         .await
         .unwrap();
-    assert_eq!(total, Some(3), "only b.txt is fetched");
+    assert_eq!(total, Some(7), "everything is fetched: skipping a.txt would tell the sender it's here");
     assert_eq!(std::fs::read(resumed.join("docs/b.txt")).unwrap(), b"new");
     assert!(!resumed.join("docs/a (1).txt").exists());
 

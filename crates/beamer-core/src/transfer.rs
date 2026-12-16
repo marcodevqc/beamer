@@ -17,7 +17,7 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler, Router},
 };
 use iroh_blobs::{
-    BlobFormat, BlobsProtocol, Hash,
+    BlobFormat, BlobsProtocol, Hash, HashAndFormat,
     api::{
         TempTag,
         blobs::{AddPathOptions, ExportMode, ExportOptions, ImportMode},
@@ -292,7 +292,8 @@ impl Offer {
 
     /// Disk needed in the destination: the files, their hash trees (~1/256) and some headroom.
     pub fn space_needed(&self) -> u64 {
-        space_for(self.total_size())
+        let total = self.total_size();
+        total.saturating_add(total / 128).saturating_add(16 << 20)
     }
 
     /// Offered files already in `dest` with other content, so the UI can ask (see `OnClash`) before
@@ -303,10 +304,6 @@ impl Offer {
             .filter(|f| safe_join(dest, &f.name).is_ok_and(|t| t.symlink_metadata().is_ok() && !f.in_place(&t)))
             .count()
     }
-}
-
-fn space_for(total: u64) -> u64 {
-    total.saturating_add(total / 128).saturating_add(16 << 20)
 }
 
 /// Free bytes on the filesystem holding `dest`, for the Accept preflight (R11).
@@ -492,45 +489,54 @@ impl Receiver {
             .iter()
             .map(|f| safe_join(&dest, &f.name).with_context(|| format!("unsafe file name {:?}", f.name)))
             .collect::<Result<Vec<_>>>()?;
-        // Every name this offer writes, so a "keep both" name never lands on another file of the same offer.
-        let mut planned: HashSet<PathBuf> = targets.iter().cloned().collect();
-        // None: already in place (identical, or moved there before a resume), nothing to move.
-        let mut moves: Vec<Option<PathBuf>> = Vec::with_capacity(targets.len());
-        for (file, mut target) in offer.files.iter().zip(targets) {
-            // symlink_metadata: a symlink counts as there, and is never followed.
-            if let Ok(meta) = target.symlink_metadata() {
-                if file.in_place(&target) {
-                    moves.push(None);
-                    continue;
-                }
-                match self.on_clash {
-                    OnClash::Refuse => anyhow::bail!("{} already exists: choose to replace it or keep both", target.display()),
-                    OnClash::Replace => ensure!(!meta.is_dir(), "{} is a folder: only files are replaced", target.display()),
-                    OnClash::KeepBoth => {
-                        target = free_name(&target, &planned);
-                        planned.insert(target.clone());
-                    }
-                }
-            }
-            moves.push(Some(target));
-        }
         let dirs = offer
             .dirs
             .iter()
             .map(|d| safe_join(&dest, d).with_context(|| format!("unsafe folder name {d:?}")))
             .collect::<Result<Vec<_>>>()?;
+        // First, so nothing below looks at (or hashes) a file outside dest.
         // `validate` refuses the scratch folder by name; this catches aliases it can't see (Windows 8.3
         // short names like BEAMER~1, symlinks already in dest) by where each path really resolves.
         let scratch = dest.join(PARTIAL_DIR);
         std::fs::create_dir_all(&scratch)?;
         let scratch_real = std::fs::canonicalize(&scratch)?;
         let dest_real = std::fs::canonicalize(&dest)?;
-        let folders = moves.iter().flatten().filter_map(|t| t.parent()).chain(dirs.iter().map(PathBuf::as_path));
-        if let Err(e) = folders.into_iter().try_for_each(|f| check_folder(f, &dest_real, &scratch_real)) {
-            // Empty on a first try; a resume's verified data stays (remove_dir only removes empty folders).
-            std::fs::remove_dir(&scratch).ok();
-            return Err(e);
-        }
+        let plan = || -> Result<Vec<Option<PathBuf>>> {
+            let folders = targets.iter().filter_map(|t| t.parent()).chain(dirs.iter().map(PathBuf::as_path));
+            folders.into_iter().try_for_each(|f| check_folder(f, &dest_real, &scratch_real))?;
+            // Every name this offer writes, so a "keep both" name never lands on another file of the same offer.
+            let mut planned: HashSet<PathBuf> = targets.iter().cloned().collect();
+            // None: already in place (identical, or moved there before a resume), nothing to move. Still
+            // downloaded: asking for less would tell the sender which files this disk already holds.
+            let mut moves: Vec<Option<PathBuf>> = Vec::with_capacity(targets.len());
+            for (file, mut target) in offer.files.iter().zip(targets.iter().cloned()) {
+                // symlink_metadata: a symlink counts as there, and is never followed.
+                if let Ok(meta) = target.symlink_metadata() {
+                    if file.in_place(&target) {
+                        moves.push(None);
+                        continue;
+                    }
+                    match self.on_clash {
+                        OnClash::Refuse => anyhow::bail!("{} already exists: choose to replace it or keep both", target.display()),
+                        OnClash::Replace => ensure!(!meta.is_dir(), "{} is a folder: only files are replaced", target.display()),
+                        OnClash::KeepBoth => {
+                            target = free_name(&target, &planned);
+                            planned.insert(target.clone());
+                        }
+                    }
+                }
+                moves.push(Some(target));
+            }
+            Ok(moves)
+        };
+        let moves = match plan() {
+            Ok(moves) => moves,
+            Err(e) => {
+                // Empty on a first try; a resume's verified data stays (remove_dir only removes empty folders).
+                std::fs::remove_dir(&scratch).ok();
+                return Err(e);
+            }
+        };
 
         let store = FsStore::load(dest.join(PARTIAL_DIR)).await?;
         let result = match self.connect(&offer.ticket).await {
@@ -606,17 +612,12 @@ async fn download(
     targets: &[Option<PathBuf>],
     on_event: &mut impl FnMut(Event),
 ) -> Result<Received> {
-    // Only files not already in place, plus the name list (child 0) and the manifest (last) for the export.
-    let total = offer.files.iter().zip(targets).filter(|(_, t)| t.is_some()).fold(0u64, |sum, (f, _)| sum.saturating_add(f.size));
-    let ranges = [ChunkRanges::all(), ChunkRanges::all()]
-        .into_iter()
-        .chain(targets.iter().map(|t| if t.is_some() { ChunkRanges::all() } else { ChunkRanges::empty() }))
-        .chain([ChunkRanges::all()]);
-    let request = Arc::new(GetRequest::new(offer.ticket.hash(), ChunkRangesSeq::from_ranges(ranges)));
+    let total = offer.total_size();
+    let content = HashAndFormat::hash_seq(offer.ticket.hash());
     // Includes the small list blobs, hence the clamp.
-    let resumed = store.remote().local_for_request(request.clone()).await?.local_bytes().min(total);
+    let resumed = store.remote().local(content).await?.local_bytes().min(total);
     // Bytes already in .beamer-partial/ are already taken from the free space.
-    let needed = space_for(total).saturating_sub(resumed);
+    let needed = offer.space_needed().saturating_sub(resumed);
     let available = available_space(dest)?;
     ensure!(
         available >= needed,
@@ -632,14 +633,10 @@ async fn download(
     let mut downloaded = 0;
     // One pass per request; direct-only cancels the request on relay and starts a new one from what's on disk.
     'request: loop {
-        let local = store.remote().local_for_request(request.clone()).await?;
-        if local.is_complete() {
-            break 'request;
-        }
-        let base = local.local_bytes().min(total);
+        let base = store.remote().local(content).await?.local_bytes().min(total);
         let mut sent = 0;
         let mut paths = conn.paths_stream();
-        let stream = store.remote().execute_get(conn.clone(), local.missing()).stream();
+        let stream = store.remote().fetch(conn.clone(), content).stream();
         let mut stream = std::pin::pin!(stream);
         'stream: loop {
             tokio::select! {
