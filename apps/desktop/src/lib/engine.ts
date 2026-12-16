@@ -49,11 +49,15 @@ export interface Activity { connected: boolean; done: number }
 /** Settings that pick the network: own relay ("" = n0) and the tor control port. */
 export interface NetSettings { relay: string; torPort: number }
 
+/** What a share carries: files and folders, or a text message (≤ MAX_TEXT_BYTES, read with the offer). */
+export type What = { kind: "files"; paths: string[] } | { kind: "text"; text: string };
+export const MAX_TEXT_BYTES = 1 << 20; // same as beamer-core's manifest::MAX_TEXT_BYTES
+
 export const MODE_LABEL: Record<Mode, string> = { fast: "Fast", private: "Private", anonymous: "Anonymous, through Tor" };
 
 /** Hashes the items (slow for huge files) and starts serving; activity streams until stopShare. */
 export async function startShare(
-  paths: string[],
+  what: What,
   keepSharing: boolean,
   mode: Mode,
   settings: NetSettings,
@@ -62,7 +66,7 @@ export async function startShare(
   if (!inApp()) return sampleShare(mode, onActivity);
   const channel = new Channel<Activity>();
   channel.onmessage = onActivity;
-  return invoke<ShareInfo>("start_share", { paths, keepSharing, mode, settings, onActivity: channel });
+  return invoke<ShareInfo>("start_share", { what, keepSharing, mode, settings, onActivity: channel });
 }
 
 export const setKeepSharing = (on: boolean) => (inApp() ? invoke<void>("set_keep_sharing", { on }) : Promise.resolve());
@@ -75,6 +79,8 @@ export interface Offer {
   files: OfferFile[];
   emptyDirs: number;
   skipped: Skipped[];
+  /** A text share's message: untrusted, render as text only. */
+  text: string | null;
   total: number;
   spaceNeeded: number;
 }
@@ -87,7 +93,8 @@ export interface Received { resumed: number; downloaded: number }
 
 /** The mode comes from the ticket; the settings only say which relay and tor port to use. */
 export async function fetchOffer(ticket: string, directOnly: boolean, settings: NetSettings): Promise<Offer> {
-  if (!inApp()) return sampleOffer();
+  // Preview: the ticket "text" shows a text offer.
+  if (!inApp()) return ticket.trim() === "text" ? { ...(await sampleOffer()), files: [], emptyDirs: 0, skipped: [], total: 0, spaceNeeded: 0, text: "Wi-Fi: Lisbon-Flat-5G\nPassword: correct horse battery staple\n\nhttps://example.com/a-very-long-link-that-should-wrap-without-pushing-the-panel-wider-than-the-window/page?ref=beamer" } : sampleOffer();
   return invoke<Offer>("fetch_offer", { ticket, directOnly, settings });
 }
 
@@ -105,6 +112,9 @@ export async function acceptOffer(dest: string, onEvent: (e: TransferEvent) => v
   channel.onmessage = onEvent;
   return invoke<Received>("accept_offer", { dest, onEvent: channel });
 }
+
+/** Tells the sender the text arrived (a one-time share then closes). */
+export const takeText = () => (inApp() ? invoke<void>("take_text") : Promise.resolve());
 
 export const cancelReceive = () => (inApp() ? invoke<void>("cancel_receive") : Promise.resolve());
 /** Leaving the receive screens: also drops the offer, so the sender stops showing us as connected. */
@@ -139,6 +149,7 @@ async function sampleOffer(): Promise<Offer> {
     files,
     emptyDirs: 1,
     skipped: [{ path: "holiday/latest", reason: "symlink" }],
+    text: null,
     total,
     spaceNeeded: total + total / 128 + 16e6,
   };

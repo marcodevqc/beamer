@@ -33,6 +33,8 @@ struct OfferView {
     files: Vec<FileView>,
     empty_dirs: usize,
     skipped: Vec<Skipped>,
+    /// A text share's message (untrusted: rendered as text, never as HTML).
+    text: Option<String>,
     total: u64,
     space_needed: u64,
 }
@@ -94,6 +96,14 @@ impl NetSettings {
     }
 }
 
+/// What a share carries: files and folders, or a text message.
+#[derive(Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum What {
+    Files { paths: Vec<PathBuf> },
+    Text { text: String },
+}
+
 /// Sender index (hash trees, ~1/256 of the data); per process so two app windows never share it.
 fn store_dir(app: &AppHandle) -> Result<PathBuf, String> {
     Ok(app.path().app_cache_dir().map_err(err)?.join(format!("send-{}", std::process::id())))
@@ -103,7 +113,7 @@ fn store_dir(app: &AppHandle) -> Result<PathBuf, String> {
 async fn start_share(
     app: AppHandle,
     engine: State<'_, Mutex<Engine>>,
-    paths: Vec<PathBuf>,
+    what: What,
     keep_sharing: bool,
     mode: Mode,
     settings: NetSettings,
@@ -123,7 +133,11 @@ async fn start_share(
         engine.sender = Some((net, Sender::new(endpoint, &store_dir(&app)?).await.map_err(err)?));
     }
     let sender = &engine.sender.as_ref().expect("bound above").1;
-    let share = sender.share(&paths, keep_sharing).await.map_err(err)?;
+    let share = match what {
+        What::Files { paths } => sender.share(&paths, keep_sharing, &[]).await,
+        What::Text { text } => sender.share_text(text, keep_sharing).await,
+    }
+    .map_err(err)?;
     let info = ShareInfo {
         ticket: share.ticket.to_string(),
         skipped: share.skipped.clone(),
@@ -193,6 +207,7 @@ async fn fetch_offer(
         files: offer.files.iter().map(|f| FileView { name: f.name.clone(), size: f.size }).collect(),
         empty_dirs: offer.dirs.iter().filter(|d| !offer.files.iter().any(|f| f.name.starts_with(&format!("{d}/")))).count(),
         skipped: offer.skipped.clone(),
+        text: offer.text.clone(),
         total: offer.total_size(),
         space_needed: offer.space_needed(),
     };
@@ -246,6 +261,15 @@ async fn accept_offer(engine: State<'_, Mutex<Engine>>, dest: PathBuf, on_event:
     }
 }
 
+/// A text offer's message is already on screen; this tells the sender it arrived (closing a one-time share).
+#[tauri::command]
+async fn take_text(engine: State<'_, Mutex<Engine>>) -> Result<(), String> {
+    let Some((receiver, offer)) = engine.lock().await.offer.clone() else {
+        return Err("No offer; open the ticket again.".into());
+    };
+    receiver.take_text(&offer).await.map(drop).map_err(err)
+}
+
 /// Stops the running download; the offer stays for Resume. Verified data stays in `<dest>/.beamer-partial`.
 #[tauri::command]
 async fn cancel_receive(engine: State<'_, Mutex<Engine>>) -> Result<(), String> {
@@ -273,7 +297,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(Engine::default()))
-        .invoke_handler(tauri::generate_handler![start_share, set_keep_sharing, stop_share, fetch_offer, free_space, accept_offer, cancel_receive, leave_receive])
+        .invoke_handler(tauri::generate_handler![start_share, set_keep_sharing, stop_share, fetch_offer, free_space, accept_offer, take_text, cancel_receive, leave_receive])
         .build(tauri::generate_context!())
         .expect("error while building Beamer")
         .run(|app, event| {

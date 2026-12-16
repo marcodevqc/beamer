@@ -20,7 +20,7 @@ async fn anonymous_transfer_through_tor() {
 
     let anon = Net { mode: Mode::Anonymous, ..Net::default() };
     let sender = Sender::new(net::bind(&anon).await.unwrap(), &tmp.path().join("store")).await.unwrap();
-    let share = sender.share(&[tmp.path().join("a.bin")], false).await.unwrap();
+    let share = sender.share(&[tmp.path().join("a.bin")], false, &[]).await.unwrap();
     let addr = share.ticket.addr();
     assert_eq!(Mode::of(addr), Mode::Anonymous);
     assert_eq!(addr.ip_addrs().count() + addr.relay_urls().count(), 0, "only the onion address: {addr:?}");

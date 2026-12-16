@@ -15,11 +15,17 @@ use crate::safe_path::safe_join;
 /// so no real file can collide with it, and `safe_join` rejects it.
 pub const MANIFEST_NAME: &str = "\0beamer-manifest";
 
+/// A text share travels inside the manifest, so the receiver reads it with the offer. Longer: send a file.
+pub const MAX_TEXT_BYTES: usize = 1 << 20;
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Manifest {
     /// Every shared folder, so empty ones are recreated.
     pub dirs: Vec<String>,
     pub skipped: Vec<Skipped>,
+    /// A text message instead of files (croc/wormhole `--text`). Untrusted, like every sender string.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35,7 +41,9 @@ pub struct Gathered {
     pub manifest: Manifest,
 }
 
-pub fn gather(paths: &[PathBuf]) -> Result<Gathered> {
+/// `exclude`: names left out silently, case-insensitive, matched against every file and folder name;
+/// `*.log` matches by suffix. Excluded items aren't listed to the receiver: they're the sender's choice.
+pub fn gather(paths: &[PathBuf], exclude: &[String]) -> Result<Gathered> {
     let mut out = Gathered::default();
     let mut top = HashSet::new();
     for path in paths {
@@ -46,13 +54,24 @@ pub fn gather(paths: &[PathBuf]) -> Result<Gathered> {
             .with_context(|| format!("can't share {}: no usable name", path.display()))?
             .to_owned();
         ensure!(top.insert(name.to_lowercase()), "two of the chosen items are named {name}");
-        visit(&path, name, &mut out);
+        visit(&path, name, exclude, &mut out);
     }
     ensure!(!out.files.is_empty() || !out.manifest.dirs.is_empty(), "nothing to share: every item was skipped");
     Ok(out)
 }
 
-fn visit(path: &Path, name: String, out: &mut Gathered) {
+fn excluded(name: &str, exclude: &[String]) -> bool {
+    let leaf = name.rsplit('/').next().unwrap_or(name).to_lowercase();
+    exclude.iter().map(|p| p.trim().to_lowercase()).filter(|p| !p.is_empty()).any(|p| match p.strip_prefix('*') {
+        Some(suffix) => leaf.ends_with(suffix),
+        None => leaf == p,
+    })
+}
+
+fn visit(path: &Path, name: String, exclude: &[String], out: &mut Gathered) {
+    if excluded(&name, exclude) {
+        return;
+    }
     let skip = |out: &mut Gathered, reason: String| out.manifest.skipped.push(Skipped { path: name.clone(), reason });
     // Checked per segment as we descend, so this only tests the newest one.
     if safe_join(Path::new("x"), &name).is_err() {
@@ -79,7 +98,7 @@ fn visit(path: &Path, name: String, out: &mut Gathered) {
     out.manifest.dirs.push(name.clone());
     for entry in entries {
         match entry.file_name().into_string() {
-            Ok(child) => visit(&entry.path(), format!("{name}/{child}"), out),
+            Ok(child) => visit(&entry.path(), format!("{name}/{child}"), exclude, out),
             Err(raw) => out.manifest.skipped.push(Skipped {
                 path: format!("{name}/{}", raw.to_string_lossy()),
                 reason: "name is not valid UTF-8".into(),
@@ -141,7 +160,7 @@ mod tests {
         std::fs::write(root.join("bad:name.txt"), b"x").unwrap();
         std::os::unix::fs::symlink("/etc/passwd", root.join("link")).unwrap();
 
-        let g = gather(&[root]).unwrap();
+        let g = gather(std::slice::from_ref(&root), &[]).unwrap();
         let names: Vec<_> = g.files.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(names, ["trip/day1/a.jpg", "trip/notes.txt"]);
         assert_eq!(g.manifest.dirs, ["trip", "trip/day1", "trip/empty"]);
@@ -150,5 +169,12 @@ mod tests {
             skipped,
             [("trip/bad:name.txt", "name can't be saved on Windows"), ("trip/link", "symbolic link")]
         );
+
+        // --exclude: whole names and *suffix, any depth, case-insensitive, not reported as skipped.
+        let g = gather(std::slice::from_ref(&root), &["DAY1".into(), "*.TXT".into(), " ".into()]).unwrap();
+        assert!(g.files.is_empty(), "{:?}", g.files);
+        assert_eq!(g.manifest.dirs, ["trip", "trip/empty"]);
+        assert_eq!(g.manifest.skipped.len(), 1, "only the symlink: {:?}", g.manifest.skipped);
+        assert!(gather(&[root], &["trip".into()]).is_err(), "excluding everything leaves nothing to share");
     }
 }

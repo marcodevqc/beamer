@@ -20,7 +20,7 @@ async fn private_share_has_no_ip_in_the_ticket_and_never_goes_direct() {
     std::fs::create_dir(&dest).unwrap();
 
     let sender = Sender::new(bind(Mode::Private, &relay).await, &tmp.path().join("store")).await.unwrap();
-    let share = sender.share(&[tmp.path().join("secret.bin")], false).await.unwrap();
+    let share = sender.share(&[tmp.path().join("secret.bin")], false, &[]).await.unwrap();
     let addr = share.ticket.addr();
     assert_eq!(addr.ip_addrs().count(), 0, "a Private ticket holds no IP: {addr:?}");
     assert_eq!(addr.relay_urls().collect::<Vec<_>>(), vec![&relay], "it holds the relay instead");
@@ -49,7 +49,7 @@ async fn a_private_ticket_is_refused_by_an_endpoint_that_could_go_direct() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("a.txt"), b"a").unwrap();
     let sender = Sender::new(bind(Mode::Private, &relay).await, &tmp.path().join("store")).await.unwrap();
-    let share = sender.share(&[tmp.path().join("a.txt")], false).await.unwrap();
+    let share = sender.share(&[tmp.path().join("a.txt")], false, &[]).await.unwrap();
 
     let fast = Receiver::new(bind(Mode::Fast, &relay).await);
     let err = fast.fetch_offer(share.ticket.clone()).await.unwrap_err();
@@ -67,7 +67,7 @@ async fn a_fast_ticket_reads_as_fast() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("a.txt"), b"a").unwrap();
     let sender = Sender::new(bind(Mode::Fast, &relay).await, &tmp.path().join("store")).await.unwrap();
-    let share = sender.share(&[tmp.path().join("a.txt")], false).await.unwrap();
+    let share = sender.share(&[tmp.path().join("a.txt")], false, &[]).await.unwrap();
     assert!(share.ticket.addr().ip_addrs().count() > 0);
     assert_eq!(Mode::of(share.ticket.addr()), Mode::Fast);
 }
@@ -101,7 +101,7 @@ async fn private_transfer_over_the_n0_relay() {
     std::fs::create_dir(&dest).unwrap();
     let private = Net { mode: Mode::Private, ..Net::default() };
     let sender = Sender::new(net::bind(&private).await.unwrap(), &tmp.path().join("store")).await.unwrap();
-    let share = sender.share(&[tmp.path().join("a.bin")], false).await.unwrap();
+    let share = sender.share(&[tmp.path().join("a.bin")], false, &[]).await.unwrap();
     assert_eq!(share.ticket.addr().ip_addrs().count(), 0);
     let receiver = Receiver::new(net::bind(&private).await.unwrap());
     let offer = receiver.fetch_offer(share.ticket.clone()).await.unwrap();

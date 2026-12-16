@@ -121,6 +121,14 @@ body { background: var(--color-paper); color: var(--color-ink-2); }
 .status { display: flex; flex-direction: column; gap: var(--space-xs); }
 .status .well-title, .status .well-line { max-width: none; }
 .status .well-line[role="alert"] { color: var(--color-error); }
+.well[data-state="text"] { justify-content: flex-start; padding-block: var(--space-md); text-align: left; }
+.well-scroll { display: flex; flex-direction: column; gap: var(--space-md); width: 100%; min-height: 0; overflow-y: auto; }
+.message-input { width: 100%; min-height: 96px; padding: var(--space-sm) var(--space-md); border: var(--rule-hair) solid var(--color-muted-2); border-radius: 0; background: var(--color-paper-3); color: var(--color-ink); font: 400 var(--text-sm)/1.65 var(--font-outlier); text-align: left; white-space: pre-wrap; overflow-wrap: anywhere; resize: vertical; transition: border-color var(--dur-micro) var(--ease-out); }
+.message-input:hover { border-color: var(--color-muted); }
+.message-input::placeholder { color: var(--color-muted-2); opacity: 1; }
+.message-input:focus-visible { outline: 2px solid var(--color-focus); outline-offset: -1px; border-color: var(--color-focus); }
+.message-input[aria-invalid="true"] { border-color: var(--color-error); }
+.message-text { display: block; flex: 1 1 auto; min-height: 3lh; max-height: 50vh; overflow-y: auto; padding: var(--space-sm) var(--space-md); border: var(--rule-hair) solid var(--color-rule); background: var(--color-paper-3); color: var(--color-ink); font: 400 var(--text-sm)/1.65 var(--font-outlier); white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .ticket-text { display: block; max-height: calc(3lh + 2 * var(--space-sm)); overflow-y: auto; padding: var(--space-sm) var(--space-md); border: var(--rule-hair) solid var(--color-rule); background: var(--color-paper-3); color: var(--color-ink-2); font: 400 var(--text-sm)/1.65 var(--font-outlier); word-break: break-all; user-select: all; }
 
 /* QR plate: ink square with the same corner ticks as the send bed */

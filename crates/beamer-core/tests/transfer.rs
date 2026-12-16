@@ -22,7 +22,7 @@ async fn sends_files_and_they_arrive_identical() {
     std::fs::write(src.join("empty.txt"), b"").unwrap();
 
     let sender = Sender::new(endpoint().await, &tmp.path().join("sender-store")).await.unwrap();
-    let share = sender.share(&[src.join("movie.mkv"), src.join("empty.txt")], false).await.unwrap();
+    let share = sender.share(&[src.join("movie.mkv"), src.join("empty.txt")], false, &[]).await.unwrap();
 
     // The ticket survives a round trip through text, as it does when pasted.
     let ticket = share.ticket.to_string().parse().unwrap();
@@ -87,8 +87,8 @@ async fn sends_a_folder_tree_with_empty_folders_and_skips_symlinks() {
     std::fs::write(&loose, b"# hi").unwrap();
 
     let sender = Sender::new(endpoint().await, &tmp.path().join("store")).await.unwrap();
-    assert!(sender.share(&[], false).await.is_err());
-    let share = sender.share(&[trip.clone(), loose], false).await.unwrap();
+    assert!(sender.share(&[], false, &[]).await.is_err());
+    let share = sender.share(&[trip.clone(), loose], false, &[]).await.unwrap();
 
     let receiver = Receiver::new(endpoint().await);
     let offer = receiver.fetch_offer(share.ticket.clone()).await.unwrap();
@@ -123,7 +123,7 @@ async fn one_time_share_refuses_a_second_receiver() {
     let receiver = Receiver::new(endpoint().await);
 
     for keep_sharing in [false, true] {
-        let share = sender.share(std::slice::from_ref(&file), keep_sharing).await.unwrap();
+        let share = sender.share(std::slice::from_ref(&file), keep_sharing, &[]).await.unwrap();
         let first = receiver.fetch_offer(share.ticket.clone()).await.unwrap();
         // A second receiver that already holds the offer, mid-way, as a leaked ticket would.
         let second = receiver.fetch_offer(share.ticket.clone()).await.unwrap();
@@ -161,7 +161,7 @@ async fn direct_only_refuses_the_relay() {
     let sender_ep = endpoint().await;
     sender_ep.online().await;
     let sender = Sender::new(sender_ep, &tmp.path().join("store")).await.unwrap();
-    let share = sender.share(std::slice::from_ref(&file), true).await.unwrap();
+    let share = sender.share(std::slice::from_ref(&file), true, &[]).await.unwrap();
 
     let direct = Receiver::new(endpoint().await).direct_only(true);
     let offer = direct.fetch_offer(share.ticket.clone()).await.unwrap();
@@ -237,7 +237,7 @@ async fn receiver_leaving_clears_connected() {
     let file = tmp.path().join("a.bin");
     std::fs::write(&file, pattern(70_000, 4)).unwrap();
     let sender = Sender::new(endpoint().await, &tmp.path().join("store")).await.unwrap();
-    let share = sender.share(std::slice::from_ref(&file), false).await.unwrap();
+    let share = sender.share(std::slice::from_ref(&file), false, &[]).await.unwrap();
     let mut connected = share.receiver_connected();
 
     let ep = endpoint().await;
@@ -253,4 +253,32 @@ async fn receiver_leaving_clears_connected() {
     assert!(wait(&mut connected, false).await, "receiver left: still shown as connected");
     drop(share);
     sender.shutdown().await.unwrap();
+}
+
+/// Text shares (croc/wormhole `--text`): read with the offer, never written to disk, close a one-time share.
+#[tokio::test]
+async fn text_share_arrives_with_the_offer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sender = Sender::new(endpoint().await, &tmp.path().join("store")).await.unwrap();
+    assert!(sender.share_text("  \n".into(), false).await.is_err(), "empty text");
+    assert!(sender.share_text("x".repeat(beamer_core::manifest::MAX_TEXT_BYTES + 1), false).await.is_err());
+
+    let message = "wifi: hunter2 ✓\nline two".to_string();
+    let share = sender.share_text(message.clone(), false).await.unwrap();
+    let receiver = Receiver::new(endpoint().await);
+    let offer = receiver.fetch_offer(share.ticket.clone()).await.unwrap();
+    assert_eq!(offer.text.as_deref(), Some(message.as_str()));
+    assert!(offer.files.is_empty() && offer.dirs.is_empty());
+    assert!(receiver.accept(&offer, tmp.path(), |_| {}).await.is_err(), "nothing to save");
+
+    assert_eq!(receiver.take_text(&offer).await.unwrap(), message);
+    assert_eq!(*share.receivers_done().borrow(), 1);
+    assert!(receiver.fetch_offer(share.ticket.clone()).await.is_err(), "one-time: closed after reading");
+
+    // A file share has no text to take.
+    std::fs::write(tmp.path().join("a.txt"), b"a").unwrap();
+    let files = sender.share(&[tmp.path().join("a.txt")], false, &[]).await.unwrap();
+    let offer = receiver.fetch_offer(files.ticket.clone()).await.unwrap();
+    assert!(offer.text.is_none());
+    assert!(receiver.take_text(&offer).await.is_err());
 }

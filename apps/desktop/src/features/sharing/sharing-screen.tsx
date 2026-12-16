@@ -1,13 +1,13 @@
 import { useEffect, useId, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { Check, Copy, Link2 } from "lucide-react";
-import { MODE_LABEL, setKeepSharing, startShare, stopShare, type Activity, type Mode, type NetSettings, type ShareInfo } from "../../lib/engine";
+import { MODE_LABEL, setKeepSharing, startShare, stopShare, type Activity, type Mode, type NetSettings, type ShareInfo, type What } from "../../lib/engine";
 
 const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 
-type Props = { paths: string[]; mode: Mode; net: NetSettings; keepByDefault: boolean; onClose: () => void };
+type Props = { what: What; mode: Mode; net: NetSettings; keepByDefault: boolean; onClose: () => void };
 
-export function SharingScreen({ paths, mode, net, keepByDefault, onClose }: Props) {
+export function SharingScreen({ what, mode, net, keepByDefault, onClose }: Props) {
   const [info, setInfo] = useState<ShareInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [activity, setActivity] = useState<Activity>({ connected: false, done: 0 });
@@ -21,7 +21,7 @@ export function SharingScreen({ paths, mode, net, keepByDefault, onClose }: Prop
   useEffect(() => {
     let live = true;
     // Initial value only; the switch changes it on the live share afterwards.
-    startShare(paths, keepByDefault, mode, { relay: net.relay, torPort: net.torPort }, (a) => live && setActivity(a)).then(
+    startShare(what, keepByDefault, mode, { relay: net.relay, torPort: net.torPort }, (a) => live && setActivity(a)).then(
       (i) => live && setInfo(i),
       (e) => live && setError(String(e)),
     );
@@ -30,12 +30,13 @@ export function SharingScreen({ paths, mode, net, keepByDefault, onClose }: Prop
       void stopShare();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- restarting the share on a settings change would void the ticket
-  }, [paths, mode]);
+  }, [what, mode]);
 
   const link = info ? `beam://${info.ticket}` : "";
   const finished = activity.done > 0;
   const closed = finished && !keep;
-  const what = paths.length === 1 ? baseName(paths[0]) : `${paths.length} items`;
+  const paths = what.kind === "files" ? what.paths : [];
+  const label = what.kind === "text" ? "a text message" : paths.length === 1 ? baseName(paths[0]) : `${paths.length} items`;
 
   const status = error
     ? { title: "Couldn’t start sharing", line: error }
@@ -47,7 +48,7 @@ export function SharingScreen({ paths, mode, net, keepByDefault, onClose }: Prop
             : "Hashing every byte so the receiver can verify it. Large files take a while.",
         }
       : closed
-        ? { title: "Delivered", line: "The receiver has every file. This ticket no longer works." }
+        ? { title: "Delivered", line: `The receiver has ${what.kind === "text" ? "the message" : "every file"}. This ticket no longer works.` }
         : finished
           ? { title: `${activity.done} ${activity.done === 1 ? "receiver" : "receivers"} finished`, line: "Still sharing: anyone with the ticket can download." }
           : activity.connected
@@ -80,7 +81,7 @@ export function SharingScreen({ paths, mode, net, keepByDefault, onClose }: Prop
     <main className="split">
       <section className="panel" aria-labelledby={`${id}-title`}>
         <div className="panel-head">
-          <h2 id={`${id}-title`} title={paths.join("\n")}>Sharing {what}</h2>
+          <h2 id={`${id}-title`} title={paths.join("\n") || undefined}>Sharing {label}</h2>
           {closed || error ? (
             <button type="button" className="btn btn--primary" onClick={stop}>Send something else</button>
           ) : (

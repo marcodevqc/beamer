@@ -63,7 +63,7 @@ async fn resumes_after_the_receiver_is_killed() {
     std::fs::write(&src, &data).unwrap();
 
     let sender = Sender::new(Endpoint::bind(presets::N0).await.unwrap(), &tmp.path().join("store")).await.unwrap();
-    let share = sender.share(&[src], false).await.unwrap();
+    let share = sender.share(&[src], false, &[]).await.unwrap();
 
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args(["child_receiver", "--exact", "--nocapture", "--test-threads=1"])

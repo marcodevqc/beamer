@@ -1,13 +1,13 @@
 //! `beamer send` / `beamer receive` (spec: Surfaces, T08).
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use beamer_core::net::{self, Mode, Net, RelayUrl};
 use beamer_core::transfer::{Event, Offer, PathInfo, Receiver, Sender, available_space, fingerprint, parse_ticket};
-use clap::{Args, Parser, Subcommand};
+use clap::{Args, CommandFactory, Parser, Subcommand};
 
 #[derive(Parser)]
 #[command(name = "beamer", version, about = "Send files of any size straight to another computer, end-to-end encrypted.")]
@@ -18,10 +18,20 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Share files and folders; prints a ticket for the receiver.
+    /// Share files and folders, or a text message; prints a ticket for the receiver.
     Send {
-        #[arg(required = true)]
+        #[arg(required_unless_present = "text", conflicts_with = "text")]
         paths: Vec<PathBuf>,
+        /// Send this text instead of files (`-` reads stdin). The receiver reads it with the offer.
+        #[arg(long)]
+        text: Option<String>,
+        /// Leave out files and folders with these names (case-insensitive, comma-separated or repeated;
+        /// `*.log` matches by suffix), e.g. --exclude .git,node_modules,'*.tmp'
+        #[arg(long, value_delimiter = ',')]
+        exclude: Vec<String>,
+        /// Also print the beam:// link as a QR code.
+        #[arg(long)]
+        qr: bool,
         /// Keep serving after the first receiver finishes (default: one-time ticket).
         #[arg(long)]
         keep_sharing: bool,
@@ -48,6 +58,8 @@ enum Command {
         #[command(flatten)]
         net: NetArgs,
     },
+    /// Print a shell completion script, e.g. `beamer completions fish > ~/.config/fish/completions/beamer.fish`.
+    Completions { shell: clap_complete::Shell },
 }
 
 #[derive(Args)]
@@ -87,7 +99,16 @@ fn describe(mode: Mode) -> &'static str {
 #[tokio::main]
 async fn main() {
     let result = match Cli::parse().command {
-        Command::Send { paths, keep_sharing, mode, net } => send(&paths, keep_sharing, &net.net(mode)).await,
+        Command::Send { paths, text, exclude, qr, keep_sharing, mode, net } => {
+            send(What { paths, text, exclude }, keep_sharing, qr, &net.net(mode)).await
+        }
+        Command::Completions { shell } => {
+            let mut script = Vec::new();
+            clap_complete::generate(shell, &mut Cli::command(), "beamer", &mut script);
+            // A closed pipe (`| head`) is not an error worth a panic.
+            std::io::stdout().write_all(&script).ok();
+            Ok(())
+        }
         Command::Receive { ticket, to, yes, direct_only, net } => receive(&ticket, &to, yes, direct_only, net).await,
     };
     if let Err(e) = result {
@@ -106,23 +127,46 @@ fn sender_store_dir() -> PathBuf {
     cache.join("beamer").join(format!("send-{}", std::process::id()))
 }
 
-async fn send(paths: &[PathBuf], keep_sharing: bool, net: &Net) -> Result<()> {
+/// What `send` shares: files and folders, or a text message.
+struct What {
+    paths: Vec<PathBuf>,
+    text: Option<String>,
+    exclude: Vec<String>,
+}
+
+async fn send(what: What, keep_sharing: bool, qr: bool, net: &Net) -> Result<()> {
+    let text = match what.text.as_deref() {
+        Some("-") => {
+            let mut s = String::new();
+            std::io::stdin().read_to_string(&mut s).context("couldn't read the text from stdin")?;
+            Some(s)
+        }
+        other => other.map(str::to_owned),
+    };
     let store_dir = sender_store_dir();
     eprintln!("{}", describe(net.mode));
-    eprintln!("Preparing {} item(s)… (hashing; large files take a while)", paths.len());
+    if text.is_none() {
+        eprintln!("Preparing {} item(s)… (hashing; large files take a while)", what.paths.len());
+    }
     let sender = Sender::new(net::bind(net).await?, &store_dir).await?;
-    let result = serve(&sender, paths, keep_sharing).await;
+    let result = serve(&sender, &what, text, keep_sharing, qr).await;
     sender.shutdown().await.ok();
     std::fs::remove_dir_all(&store_dir).ok();
     result
 }
 
-async fn serve(sender: &Sender, paths: &[PathBuf], keep_sharing: bool) -> Result<()> {
-    let share = sender.share(paths, keep_sharing).await?;
+async fn serve(sender: &Sender, what: &What, text: Option<String>, keep_sharing: bool, qr: bool) -> Result<()> {
+    let share = match text {
+        Some(text) => sender.share_text(text, keep_sharing).await?,
+        None => sender.share(&what.paths, keep_sharing, &what.exclude).await?,
+    };
     for s in &share.skipped {
         eprintln!("skipped {} ({})", s.path, s.reason);
     }
     println!("{}", share.ticket);
+    if qr {
+        eprintln!("{}", qr_code(&format!("beam://{}", share.ticket))?);
+    }
     eprintln!("\nOn the other computer:\n  beamer receive {}\n", share.ticket);
     eprintln!("Fingerprint: {}  (the receiver sees the same code)", fingerprint(sender.endpoint_id()));
     eprintln!(
@@ -160,6 +204,16 @@ async fn receive(ticket: &str, dest: &Path, yes: bool, direct_only: bool, net: N
         .await
         .context("couldn't get the offer: the sender may have stopped sharing, or this one-time ticket was already used")?;
     print_offer(&offer);
+    if offer.text.is_some() {
+        let text = receiver.take_text(&offer).await?;
+        // Piped: the exact text. On a terminal: sender text can't move the cursor or recolour the screen.
+        if std::io::stdout().is_terminal() {
+            println!("{}", printable(&text));
+        } else {
+            print!("{text}");
+        }
+        return Ok(());
+    }
 
     let free = available_space(dest)?;
     if free < offer.space_needed() {
@@ -191,6 +245,11 @@ async fn receive(ticket: &str, dest: &Path, yes: bool, direct_only: bool, net: N
 
 fn print_offer(offer: &Offer) {
     const SHOWN: usize = 20;
+    if let Some(text) = &offer.text {
+        eprintln!("Offer: a text message, {}", human(text.len() as u64));
+        eprintln!("Fingerprint: {}  (compare with the sender's)", fingerprint(offer.ticket.addr().id));
+        return;
+    }
     eprintln!("Offer: {} file(s), {}", offer.files.len(), human(offer.total_size()));
     eprintln!("Fingerprint: {}  (compare with the sender's)", fingerprint(offer.ticket.addr().id));
     for f in offer.files.iter().take(SHOWN) {
@@ -207,6 +266,27 @@ fn print_offer(offer: &Offer) {
         // Unvalidated sender text: {:?} escapes terminal control and bidi characters.
         eprintln!("  sender skipped {:?} ({:?})", s.path, s.reason);
     }
+}
+
+/// Keeps line breaks and tabs; escapes every other control or bidi-override character.
+fn printable(text: &str) -> String {
+    text.chars()
+        .map(|c| match c {
+            '\n' | '\t' => c.to_string(),
+            c if c.is_control() || ('\u{202A}'..='\u{202E}').contains(&c) || ('\u{2066}'..='\u{2069}').contains(&c) => {
+                c.escape_unicode().to_string()
+            }
+            c => c.to_string(),
+        })
+        .collect()
+}
+
+/// Half-height blocks, light on dark, sized for a terminal.
+fn qr_code(text: &str) -> Result<String> {
+    use qrcode::render::unicode::Dense1x2;
+    let code = qrcode::QrCode::with_error_correction_level(text, qrcode::EcLevel::L)
+        .map_err(|e| anyhow::anyhow!("can't draw the QR code: {e:?}"))?;
+    Ok(code.render::<Dense1x2>().dark_color(Dense1x2::Light).light_color(Dense1x2::Dark).build())
 }
 
 fn confirm(question: &str) -> Result<bool> {
@@ -295,7 +375,19 @@ fn human(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::human;
+    use super::{human, printable, qr_code};
+
+    #[test]
+    fn printable_escapes_terminal_controls() {
+        assert_eq!(printable("a\nb\tc ✓"), "a\nb\tc ✓");
+        assert_eq!(printable("\x1b[2J\u{202E}x"), "\\u{1b}[2J\\u{202e}x");
+    }
+
+    #[test]
+    fn qr_code_fits_a_ticket() {
+        let qr = qr_code(&format!("beam://{}", "a".repeat(300))).unwrap();
+        assert!(qr.lines().count() > 10);
+    }
 
     #[test]
     fn human_sizes() {

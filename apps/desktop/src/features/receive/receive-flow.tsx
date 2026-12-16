@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
-import { FolderOpen } from "lucide-react";
+import { Check, Copy, FolderOpen } from "lucide-react";
 import {
-  MODE_LABEL, acceptOffer, cancelReceive, defaultDestination, fetchOffer, freeSpace, human, leaveReceive, pickPaths,
+  MODE_LABEL, acceptOffer, cancelReceive, defaultDestination, fetchOffer, freeSpace, human, leaveReceive, pickPaths, takeText,
   type NetSettings, type Offer, type PathInfo, type Received,
 } from "../../lib/engine";
 
@@ -63,6 +63,7 @@ export function ReceiveFlow({ ticket, directOnly, net, onClose }: Props) {
         </main>
       );
     case "offer":
+      if (phase.offer.text !== null) return <TextScreen offer={phase.offer} text={phase.offer.text} onClose={onClose} />;
       return <OfferScreen offer={phase.offer} onAccept={(dest) => accept(phase.offer, dest)} onDecline={onClose} />;
     case "transfer":
       return <TransferScreen offer={phase.offer} dest={phase.dest} live={live} />;
@@ -102,6 +103,53 @@ function Status({ title, line, alert }: { title: string; line: string; alert?: b
       <p className="well-title">{title}</p>
       <p className="well-line" role={alert ? "alert" : undefined}>{line}</p>
     </div>
+  );
+}
+
+/** A text share: the message came with the offer. Done tells the sender it arrived. */
+function TextScreen({ offer, text, onClose }: { offer: Offer; text: string; onClose: () => void }) {
+  const [copied, setCopied] = useState<boolean | "failed">(false);
+  const [closing, setClosing] = useState(false);
+  const id = useId();
+  const copy = () =>
+    navigator.clipboard.writeText(text).then(
+      () => setCopied(true),
+      () => setCopied("failed"),
+    );
+  // Best effort: the sender only misses the "Delivered" state if this fails.
+  const done = () => {
+    setClosing(true);
+    takeText().catch(() => {}).finally(onClose);
+  };
+  return (
+    <main className="split">
+      <section className="panel" aria-labelledby={`${id}-title`}>
+        <div className="panel-head">
+          <h2 id={`${id}-title`}>Message</h2>
+          <button type="button" className="btn btn--primary" onClick={done} disabled={closing} aria-busy={closing}>
+            {closing ? "Closing…" : "Done"}
+          </button>
+        </div>
+        <Status title={`A text message, ${human(text.length)}`} line="Check the fingerprint before you trust it. Nothing was saved." />
+        <dl className="readouts readouts--two">
+          <Readout label="Mode" value={MODE_LABEL[offer.mode]} />
+          <Readout label="Fingerprint" value={offer.fingerprint} code />
+        </dl>
+        <div className="field">
+          <span className="field-label" id={`${id}-text`}>Text</span>
+          <div className="message-text" role="region" tabIndex={0} aria-labelledby={`${id}-text`}>{text}</div>
+          <div className="flex flex-wrap gap-3">
+            <button type="button" className="btn" onClick={copy}>
+              {copied === true ? <Check size={16} aria-hidden="true" /> : <Copy size={16} aria-hidden="true" />}
+              {copied === true ? "Copied" : "Copy text"}
+            </button>
+          </div>
+          <p className="helper" role="status">
+            {copied === "failed" ? "Couldn’t reach the clipboard. Select the text above and copy it by hand." : ""}
+          </p>
+        </div>
+      </section>
+    </main>
   );
 }
 

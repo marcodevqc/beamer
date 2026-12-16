@@ -10,7 +10,7 @@ async fn handshake_is_post_quantum_hybrid() {
     let tmp = tempfile::tempdir().unwrap();
     std::fs::write(tmp.path().join("a.txt"), b"hi").unwrap();
     let sender = Sender::new(net::bind(&Net::default()).await.unwrap(), &tmp.path().join("store")).await.unwrap();
-    let share = sender.share(&[tmp.path().join("a.txt")], false).await.unwrap();
+    let share = sender.share(&[tmp.path().join("a.txt")], false, &[]).await.unwrap();
 
     let receiver = net::bind(&Net::default()).await.unwrap();
     let conn = receiver.connect(share.ticket.addr().clone(), iroh_blobs::ALPN).await.unwrap();

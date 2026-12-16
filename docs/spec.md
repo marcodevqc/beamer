@@ -64,11 +64,14 @@ Send files of any size (500 GB+) between two computers on different networks. En
 | Zero telemetry, no account | cloud senders | R14 |
 | Hide your IP from the receiver (Private) or from everyone (Anonymous, Tor), chosen per share | wormhole has `--tor`; croc can reach its relay through `--socks5`; sendme has neither | T16 ✓, T19 ✓ |
 | Post-quantum key exchange on every transfer | croc (PAKE + AES), wormhole (SPAKE2 + NaCl): classical | T15 ✓ |
+| Send a text message, read with the offer, never written to disk (CLI stdin/stdout too) | croc / wormhole `--text`, LocalSend messages | T20 ✓ |
+| Leave out files by name (`--exclude .git,'*.tmp'`) | croc `--exclude` | T20 ✓ |
+| Terminal QR (`--qr`) and shell completions | croc `--qr`; wormhole completions | T20 ✓ |
 
 ## Surfaces
 
 - **beamer-core** (Rust lib): everything above, no UI. Async API; progress arrives through a callback the CLI turns into a progress bar and the desktop forwards over a Tauri channel.
-- **beamer-cli**: `beamer send <paths…> [--keep-sharing]`, `beamer receive <ticket> [--to <dir>] [--yes] [--direct-only]`. Plain progress bar.
+- **beamer-cli**: `beamer send <paths…> [--keep-sharing] [--exclude <names>] [--qr]`, `beamer send --text <text|->`, `beamer completions <shell>`, `beamer receive <ticket> [--to <dir>] [--yes] [--direct-only]`. Plain progress bar.
 - **desktop** (Tauri v2 + React/TS + Tailwind v4 + shadcn/ui + Motion + Lucide): dark "instrument" aesthetic — live throughput graph, monospace numerics, one accent, path badge front and centre. Screens: Home (Send / Receive), Sharing (ticket + QR + live peers), Offer (accept/reject), Transfer (live), Done, Settings (direct-only, keep-sharing default).
 
 ## Platforms and release

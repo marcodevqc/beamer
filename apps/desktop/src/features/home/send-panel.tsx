@@ -1,19 +1,24 @@
-import { useEffect, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ArrowUpFromLine, FolderOpen, Files } from "lucide-react";
-import { inApp, pickPaths } from "../../lib/engine";
+import { ArrowUpFromLine, FolderOpen, Files, MessageSquareText } from "lucide-react";
+import { MAX_TEXT_BYTES, human, inApp, pickPaths, type What } from "../../lib/engine";
 import type { Mode } from "../../lib/settings";
 import { ModePicker, TorSpeedNotice } from "../privacy/mode-picker";
 
-type BedState = "idle" | "dragging" | "selected";
+type BedState = "idle" | "dragging" | "selected" | "text";
 
 const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 
-export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare: (paths: string[], mode: Mode) => void }) {
+export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare: (what: What, mode: Mode) => void }) {
   const [paths, setPaths] = useState<string[]>([]);
+  // null: not writing a message.
+  const [text, setText] = useState<string | null>(null);
   const [mode, setMode] = useState<Mode>(defaultMode);
   const [dragging, setDragging] = useState(false);
-  const state: BedState = dragging ? "dragging" : paths.length ? "selected" : "idle";
+  const state: BedState = dragging ? "dragging" : paths.length ? "selected" : text !== null ? "text" : "idle";
+  const textId = useId();
+  const textBytes = text === null ? 0 : new TextEncoder().encode(text).length;
+  const tooLong = textBytes > MAX_TEXT_BYTES;
 
   // Native drag and drop carries real file paths; HTML5 drops in the webview do not.
   useEffect(() => {
@@ -23,7 +28,10 @@ export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare
       else if (payload.type === "leave") setDragging(false);
       else if (payload.type === "drop") {
         setDragging(false);
-        if (payload.paths.length) setPaths(payload.paths);
+        if (payload.paths.length) {
+          setText(null);
+          setPaths(payload.paths);
+        }
       }
     });
     return () => void unlisten.then((f) => f());
@@ -64,7 +72,7 @@ export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare
             <ModePicker legend="How to send" value={mode} onChange={setMode} />
             {mode === "anonymous" && <TorSpeedNotice />}
             <div className="flex flex-wrap justify-center gap-3">
-              <button type="button" className="btn btn--primary" onClick={() => onShare(paths, mode)}>
+              <button type="button" className="btn btn--primary" onClick={() => onShare({ kind: "files", paths }, mode)}>
                 Start sharing
               </button>
               <button type="button" className="btn btn--text" onClick={() => setPaths([])}>
@@ -72,6 +80,43 @@ export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare
               </button>
             </div>
           </>
+        ) : state === "text" ? (
+          <div className="well-scroll">
+            <div className="field w-full">
+              <label className="field-label" htmlFor={textId}>Message</label>
+              <textarea
+                id={textId}
+                className="message-input"
+                value={text ?? ""}
+                onChange={(e) => setText(e.target.value)}
+                placeholder="A link, a password, a note…"
+                aria-invalid={tooLong || undefined}
+                aria-describedby={`${textId}-help`}
+                autoFocus
+                spellCheck={false}
+              />
+              <p className="helper" id={`${textId}-help`} role={tooLong ? "alert" : undefined}>
+                {tooLong
+                  ? `Too long: ${human(textBytes)}, the limit is ${human(MAX_TEXT_BYTES)}. Send it as a file instead.`
+                  : "The receiver reads it with the offer. Nothing is saved to their disk."}
+              </p>
+            </div>
+            <ModePicker legend="How to send" value={mode} onChange={setMode} />
+            {mode === "anonymous" && <TorSpeedNotice />}
+            <div className="flex flex-wrap justify-center gap-3">
+              <button
+                type="button"
+                className="btn btn--primary"
+                disabled={!text?.trim() || tooLong}
+                onClick={() => text && onShare({ kind: "text", text }, mode)}
+              >
+                Start sharing
+              </button>
+              <button type="button" className="btn btn--text" onClick={() => setText(null)}>
+                Cancel
+              </button>
+            </div>
+          </div>
         ) : (
           <>
             <span className="well-mark" aria-hidden="true"><ArrowUpFromLine size={24} strokeWidth={1.5} /></span>
@@ -84,6 +129,9 @@ export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare
               <button type="button" className="btn" onClick={() => choose("folder")}>
                 <FolderOpen size={16} aria-hidden="true" /> Choose folder
               </button>
+              <button type="button" className="btn" onClick={() => setText("")}>
+                <MessageSquareText size={16} aria-hidden="true" /> Send text
+              </button>
             </div>
             {pickError ? (
               <p className="helper" role="alert">{pickError}</p>
@@ -94,7 +142,7 @@ export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare
         )}
       </div>
 
-      <div className="slot" data-level={state === "selected" ? "full" : state === "dragging" ? "half" : "empty"} aria-hidden="true">
+      <div className="slot" data-level={state === "selected" || (state === "text" && text?.trim()) ? "full" : state === "dragging" ? "half" : "empty"} aria-hidden="true">
         <span />
       </div>
     </section>

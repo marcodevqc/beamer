@@ -32,7 +32,7 @@ use iroh_blobs::{
 use n0_future::StreamExt;
 use tokio::sync::watch;
 
-use crate::manifest::{MANIFEST_NAME, Manifest, Skipped, gather, validate};
+use crate::manifest::{MANIFEST_NAME, MAX_TEXT_BYTES, Manifest, Skipped, gather, validate};
 use crate::net::Mode;
 use crate::safe_path::safe_join;
 
@@ -172,10 +172,22 @@ impl Sender {
 
     /// Shares files and folders. Each chosen item keeps its own name at the top of the receiver's destination.
     /// One-time unless `keep_sharing`: after the first receiver finishes, new requests are refused.
-    pub async fn share(&self, paths: &[PathBuf], keep_sharing: bool) -> Result<Share> {
-        let gathered = gather(paths)?;
+    /// `exclude`: see `gather`.
+    pub async fn share(&self, paths: &[PathBuf], keep_sharing: bool, exclude: &[String]) -> Result<Share> {
+        let gathered = gather(paths, exclude)?;
+        self.publish(gathered.files, gathered.manifest, keep_sharing).await
+    }
+
+    /// Shares a text message: the receiver reads it with the offer, nothing is written to its disk.
+    pub async fn share_text(&self, text: String, keep_sharing: bool) -> Result<Share> {
+        ensure!(!text.trim().is_empty(), "nothing to share: the text is empty");
+        ensure!(text.len() <= MAX_TEXT_BYTES, "text is over {} KB: send it as a file instead", MAX_TEXT_BYTES >> 10);
+        self.publish(Vec::new(), Manifest { text: Some(text), ..Manifest::default() }, keep_sharing).await
+    }
+
+    async fn publish(&self, files: Vec<(String, PathBuf)>, manifest: Manifest, keep_sharing: bool) -> Result<Share> {
         let mut collection = Collection::default();
-        for (name, path) in gathered.files {
+        for (name, path) in files {
             let tag = self
                 .store
                 .blobs()
@@ -183,8 +195,8 @@ impl Sender {
                 .await?;
             collection.push(name, tag.hash);
         }
-        let manifest = self.store.add_bytes(serde_json::to_vec(&gathered.manifest)?).await?;
-        collection.push(MANIFEST_NAME.to_owned(), manifest.hash);
+        let manifest_tag = self.store.add_bytes(serde_json::to_vec(&manifest)?).await?;
+        collection.push(MANIFEST_NAME.to_owned(), manifest_tag.hash);
         let root = collection.store(&self.store).await?;
         let ticket = BlobTicket::new(self.router.endpoint().addr(), root.hash(), BlobFormat::HashSeq);
         let (done_tx, done) = watch::channel(0);
@@ -193,7 +205,7 @@ impl Sender {
             .lock()
             .unwrap()
             .insert(root.hash(), OpenShare { keep_sharing, done: done_tx, connected: connected_tx, conns: HashSet::new() });
-        Ok(Share { ticket, skipped: gathered.manifest.skipped, done, connected, shares: self.shares.clone(), _root: root })
+        Ok(Share { ticket, skipped: manifest.skipped, done, connected, shares: self.shares.clone(), _root: root })
     }
 
     /// The id every ticket of this sender carries; see `fingerprint`.
@@ -241,6 +253,8 @@ pub struct Offer {
     pub dirs: Vec<String>,
     /// What the sender left out and why.
     pub skipped: Vec<Skipped>,
+    /// A text share: the message itself, already here; `files` and `dirs` are empty. See `take_text`.
+    pub text: Option<String>,
     /// Held open while the offer lives, so the sender sees this receiver until it accepts or drops the offer.
     _conn: Connection,
 }
@@ -408,13 +422,18 @@ impl Receiver {
             .collect();
         let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
         validate(&names, &manifest.dirs)?;
-        Ok(Offer { ticket, files, dirs: manifest.dirs, skipped: manifest.skipped, _conn: conn })
+        if let Some(text) = &manifest.text {
+            ensure!(files.is_empty() && manifest.dirs.is_empty(), "a text share can't carry files");
+            ensure!(text.len() <= MAX_TEXT_BYTES, "the text is too large");
+        }
+        Ok(Offer { ticket, files, dirs: manifest.dirs, skipped: manifest.skipped, text: manifest.text, _conn: conn })
     }
 
     /// Downloads into `dest`, refusing unsafe names, existing files and a too-full disk before any data moves.
     /// Calling it again with the same offer and `dest` after a crash resumes from the verified chunks
     /// left in `<dest>/.beamer-partial/`.
     pub async fn accept(&self, offer: &Offer, dest: &Path, mut on_event: impl FnMut(Event)) -> Result<Received> {
+        ensure!(offer.text.is_none(), "this share is a text message: read it with take_text, nothing to save");
         let dest = std::path::absolute(dest)?;
         ensure!(dest.is_dir(), "{} is not a folder", dest.display());
         let targets = offer
@@ -448,6 +467,14 @@ impl Receiver {
         // shortcut: best effort; if this is lost a one-time share stays open until the sender closes it.
         tokio::time::timeout(Duration::from_secs(5), self.say_done(&offer.ticket)).await.ok();
         Ok(received)
+    }
+
+    /// A text share's message; also tells the sender it was received, closing a one-time share.
+    pub async fn take_text(&self, offer: &Offer) -> Result<String> {
+        let text = offer.text.clone().context("this share has files, not a text message")?;
+        // shortcut: best effort, as in `accept`.
+        tokio::time::timeout(Duration::from_secs(5), self.say_done(&offer.ticket)).await.ok();
+        Ok(text)
     }
 
     async fn say_done(&self, ticket: &BlobTicket) -> Result<()> {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Settings as SettingsIcon } from "lucide-react";
-import { getNetworkStatus, inApp, type NetworkStatus } from "./lib/engine";
+import { getNetworkStatus, inApp, type NetworkStatus, type What } from "./lib/engine";
 import { loadSettings, saveSettings, type Mode, type Settings } from "./lib/settings";
 import { SendPanel } from "./features/home/send-panel";
 import { ReceivePanel } from "./features/home/receive-panel";
@@ -12,10 +12,10 @@ import { SettingsScreen } from "./features/settings/settings-screen";
 // Browser preview can't pick real files; /#sample-sharing shows the Sharing screen with sample data.
 const previewShare: Share | null =
   !inApp() && location.hash === "#sample-sharing"
-    ? { paths: ["/home/you/Videos/2026-08-14_family-holiday-lisbon-sintra-cascais_full-res-4k-raw-export_FINAL-v3.mkv"], mode: "private" }
+    ? { what: { kind: "files", paths: ["/home/you/Videos/2026-08-14_family-holiday-lisbon-sintra-cascais_full-res-4k-raw-export_FINAL-v3.mkv"] }, mode: "private" }
     : null;
 
-type Share = { paths: string[]; mode: Mode };
+type Share = { what: What; mode: Mode };
 
 const STATE_LABEL = { starting: "Starting", ready: "Ready to connect", offline: "Offline" } as const;
 
@@ -69,7 +69,7 @@ export default function App() {
         <SettingsScreen settings={settings} onChange={changeSettings} onClose={() => setShowSettings(false)} />
       ) : (
         <main className="home">
-          <SendPanel defaultMode={settings.mode} onShare={(paths, mode) => setSharing({ paths, mode })} />
+          <SendPanel defaultMode={settings.mode} onShare={(what, mode) => setSharing({ what, mode })} />
           <ReceivePanel onReceive={setReceiving} />
         </main>
       )}

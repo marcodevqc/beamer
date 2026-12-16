@@ -19,6 +19,8 @@ tor = ["beamer-core/tor"]
 anyhow = "1.0.105"
 beamer-core.workspace = true
 clap = { version = "4.6.10", features = ["derive"] }
+clap_complete = "4.6.12"
+qrcode = { version = "0.15.0", default-features = false }
 tokio = { version = "1.54.2", features = ["rt-multi-thread", "macros", "signal"] }
 
 [dev-dependencies]
