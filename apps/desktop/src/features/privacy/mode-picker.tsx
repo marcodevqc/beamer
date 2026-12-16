@@ -3,7 +3,7 @@ import type { Mode } from "../../lib/settings";
 
 /** What each mode shows to whom (spec R15, R19). */
 const MODES: { mode: Mode; name: string; line: string }[] = [
-  { mode: "fast", name: "Fast", line: "Direct when possible, relay as fallback. The receiver sees your IP." },
+  { mode: "fast", name: "Fast", line: "Direct when possible, relay as fallback. Anyone with the ticket sees your IP." },
   { mode: "private", name: "Private", line: "Always through the relay. Your IP stays out of the ticket; the relay sees both ends." },
   { mode: "anonymous", name: "Anonymous", line: "Through Tor on both computers. Nobody learns either IP. Needs the Tor daemon." },
 ];
@@ -32,7 +32,7 @@ export function ModePicker({ value, onChange, legend }: { value: Mode; onChange:
 export function TorSpeedNotice() {
   return (
     <p className="notice" role="note">
-      Tor is slow: about 1 MB/s, so 1 GB takes around 20 minutes. Both computers need the Tor daemon running.
+      Tor is slow: about 1 MB/s at best (measured on one computer), so 1 GB takes 20 minutes or more. Both computers need the Tor daemon running.
     </p>
   );
 }

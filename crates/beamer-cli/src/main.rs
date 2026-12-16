@@ -78,9 +78,9 @@ fn parse_mode(s: &str) -> Result<Mode, String> {
 /// One line per mode: what the other side and the relay can see.
 fn describe(mode: Mode) -> &'static str {
     match mode {
-        Mode::Fast => "Fast: direct when possible, relay fallback. Both computers see each other's IP.",
+        Mode::Fast => "Fast: direct when possible, relay fallback. Anyone with the ticket sees the sender's IP; the two computers see each other's.",
         Mode::Private => "Private: always through the relay. The receiver never learns the sender's IP; the relay sees both.",
-        Mode::Anonymous => "Anonymous, through Tor. Neither computer nor any relay learns either IP. Slow: about 1 MB/s.",
+        Mode::Anonymous => "Anonymous, through Tor. Neither computer nor any relay learns either IP. Slow: about 1 MB/s at best.",
     }
 }
 
@@ -204,7 +204,8 @@ fn print_offer(offer: &Offer) {
         eprintln!("  + {empty_dirs} empty folder(s)");
     }
     for s in &offer.skipped {
-        eprintln!("  sender skipped {} ({})", s.path, s.reason);
+        // Unvalidated sender text: {:?} escapes terminal control and bidi characters.
+        eprintln!("  sender skipped {:?} ({:?})", s.path, s.reason);
     }
 }
 

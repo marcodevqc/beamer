@@ -62,7 +62,7 @@ Send files of any size (500 GB+) between two computers on different networks. En
 | Reject hostile names before writing anything | — | T01 ✓, T03 ✓ |
 | A desktop app as fast as the CLI, on Linux and Windows | sendme / croc are CLI only; LocalSend is LAN only | T11–T14 |
 | Zero telemetry, no account | cloud senders | R14 |
-| Hide your IP from the receiver (Private) or from everyone (Anonymous, Tor), chosen per share | wormhole has `--tor`; croc can reach its relay through `--socks5`; sendme has neither. None has a relay-only mode that keeps the IP out of the code | T16 ✓, T19 ✓ |
+| Hide your IP from the receiver (Private) or from everyone (Anonymous, Tor), chosen per share | wormhole has `--tor`; croc can reach its relay through `--socks5`; sendme has neither | T16 ✓, T19 ✓ |
 | Post-quantum key exchange on every transfer | croc (PAKE + AES), wormhole (SPAKE2 + NaCl): classical | T15 ✓ |
 
 ## Surfaces

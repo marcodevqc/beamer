@@ -29,9 +29,16 @@ export function relayProblem(text: string): string | null {
   }
 }
 
+export const isPort = (n: number) => Number.isInteger(n) && n >= 1 && n <= 65535;
+
 export function loadSettings(): Settings {
   try {
-    return { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) ?? "{}") };
+    const s: Settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) ?? "{}") };
+    // Stored values may be stale or hand-edited: fall back field by field.
+    if (!["fast", "private", "anonymous"].includes(s.mode)) s.mode = DEFAULTS.mode;
+    if (typeof s.relay !== "string" || relayProblem(s.relay)) s.relay = DEFAULTS.relay;
+    if (!isPort(s.torPort)) s.torPort = DEFAULTS.torPort;
+    return s;
   } catch {
     return DEFAULTS;
   }

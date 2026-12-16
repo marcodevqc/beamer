@@ -221,13 +221,14 @@ impl Offer {
     }
 
     pub fn total_size(&self) -> u64 {
-        self.files.iter().map(|f| f.size).sum()
+        // Sizes come from the sender: saturate so a hostile offer can't wrap past the free-space check.
+        self.files.iter().fold(0u64, |sum, f| sum.saturating_add(f.size))
     }
 
     /// Disk needed in the destination: the files, their hash trees (~1/256) and some headroom.
     pub fn space_needed(&self) -> u64 {
         let total = self.total_size();
-        total + total / 128 + (16 << 20)
+        total.saturating_add(total / 128).saturating_add(16 << 20)
     }
 }
 

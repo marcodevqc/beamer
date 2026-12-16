@@ -1,5 +1,5 @@
 import { useId, useState } from "react";
-import { relayProblem, type Settings } from "../../lib/settings";
+import { isPort, relayProblem, type Settings } from "../../lib/settings";
 import { ModePicker } from "../privacy/mode-picker";
 
 type Props = { settings: Settings; onChange: (s: Settings) => void; onClose: () => void };
@@ -10,8 +10,7 @@ export function SettingsScreen({ settings, onChange, onClose }: Props) {
   const [relay, setRelay] = useState(settings.relay);
   const [port, setPort] = useState(String(settings.torPort));
   const relayError = relayProblem(relay);
-  const portNumber = Number(port);
-  const portError = Number.isInteger(portNumber) && portNumber >= 1 && portNumber <= 65535 ? null : "A port is a number from 1 to 65535";
+  const portError = isPort(Number(port)) ? null : "A port is a number from 1 to 65535";
 
   const changeRelay = (text: string) => {
     setRelay(text);
@@ -19,8 +18,7 @@ export function SettingsScreen({ settings, onChange, onClose }: Props) {
   };
   const changePort = (text: string) => {
     setPort(text);
-    const n = Number(text);
-    if (Number.isInteger(n) && n >= 1 && n <= 65535) onChange({ ...settings, torPort: n });
+    if (isPort(Number(text))) onChange({ ...settings, torPort: Number(text) });
   };
 
   return (
