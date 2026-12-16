@@ -107,6 +107,8 @@ export async function acceptOffer(dest: string, onEvent: (e: TransferEvent) => v
 }
 
 export const cancelReceive = () => (inApp() ? invoke<void>("cancel_receive") : Promise.resolve());
+/** Leaving the receive screens: also drops the offer, so the sender stops showing us as connected. */
+export const leaveReceive = () => (inApp() ? invoke<void>("leave_receive") : Promise.resolve());
 
 /** Decimal units, like the CLI. */
 export function human(bytes: number): string {

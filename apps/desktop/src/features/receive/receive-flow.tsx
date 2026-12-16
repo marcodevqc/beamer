@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { FolderOpen } from "lucide-react";
 import {
-  MODE_LABEL, acceptOffer, cancelReceive, defaultDestination, fetchOffer, freeSpace, human, pickPaths,
+  MODE_LABEL, acceptOffer, cancelReceive, defaultDestination, fetchOffer, freeSpace, human, leaveReceive, pickPaths,
   type NetSettings, type Offer, type PathInfo, type Received,
 } from "../../lib/engine";
 
@@ -32,7 +32,7 @@ export function ReceiveFlow({ ticket, directOnly, net, onClose }: Props) {
     return () => {
       on = false;
       // Leaving (decline, cancel, done) drops the offer and its connection.
-      cancelReceive().catch(() => {});
+      leaveReceive().catch(() => {});
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- settings only change from Home, never mid-receive
   }, [ticket, directOnly]);

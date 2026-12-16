@@ -21,7 +21,7 @@ struct Engine {
     /// The last fetched offer and the receiver (with its direct-only setting) that read it.
     offer: Option<(Receiver, Offer)>,
     receiving: Option<AbortHandle>,
-    /// Bumped by `cancel_receive`: an offer that arrives after the page left is dropped, not kept.
+    /// Bumped by `leave_receive`: an offer that arrives after the page left is dropped, not kept.
     receive_gen: u64,
 }
 
@@ -246,10 +246,19 @@ async fn accept_offer(engine: State<'_, Mutex<Engine>>, dest: PathBuf, on_event:
     }
 }
 
-/// Stops the running download and drops the offer, which closes its connection so the sender sees us leave.
-/// Verified data stays in `<dest>/.beamer-partial` for a resume.
+/// Stops the running download; the offer stays for Resume. Verified data stays in `<dest>/.beamer-partial`.
 #[tauri::command]
 async fn cancel_receive(engine: State<'_, Mutex<Engine>>) -> Result<(), String> {
+    if let Some(task) = engine.lock().await.receiving.take() {
+        task.abort();
+    }
+    Ok(())
+}
+
+/// Leaving the receive screens: stops any download and drops the offer, closing its connection so the
+/// sender sees us leave.
+#[tauri::command]
+async fn leave_receive(engine: State<'_, Mutex<Engine>>) -> Result<(), String> {
     let mut engine = engine.lock().await;
     if let Some(task) = engine.receiving.take() {
         task.abort();
@@ -264,7 +273,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(Engine::default()))
-        .invoke_handler(tauri::generate_handler![start_share, set_keep_sharing, stop_share, fetch_offer, free_space, accept_offer, cancel_receive])
+        .invoke_handler(tauri::generate_handler![start_share, set_keep_sharing, stop_share, fetch_offer, free_space, accept_offer, cancel_receive, leave_receive])
         .build(tauri::generate_context!())
         .expect("error while building Beamer")
         .run(|app, event| {
