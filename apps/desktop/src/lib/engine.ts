@@ -44,8 +44,8 @@ export const inApp = isTauri;
 
 export interface Skipped { path: string; reason: string }
 export interface ShareInfo { ticket: string; skipped: Skipped[]; mode: Mode; fingerprint: string }
-/** requests > 0: a receiver connected; done: receivers that finished. */
-export interface Activity { requests: number; done: number }
+/** connected: a receiver is reading the offer or downloading right now; done: receivers that finished. */
+export interface Activity { connected: boolean; done: number }
 /** Settings that pick the network: own relay ("" = n0) and the tor control port. */
 export interface NetSettings { relay: string; torPort: number }
 
@@ -161,9 +161,9 @@ async function sampleTransfer(onEvent: (e: TransferEvent) => void): Promise<Rece
 // shortcut: browser preview only (open /#sample-sharing), plays waiting -> connected -> finished
 async function sampleShare(mode: Mode, onActivity: (a: Activity) => void): Promise<ShareInfo> {
   await new Promise((r) => setTimeout(r, 900));
-  onActivity({ requests: 0, done: 0 });
-  setTimeout(() => onActivity({ requests: 2, done: 0 }), 4000);
-  setTimeout(() => onActivity({ requests: 2, done: 1 }), 9000);
+  onActivity({ connected: false, done: 0 });
+  setTimeout(() => onActivity({ connected: true, done: 0 }), 4000);
+  setTimeout(() => onActivity({ connected: false, done: 1 }), 9000);
   return {
     ticket: "blobadh4enwdhuvpw6gl576aclunmhmwyo2heqkt47b2m6yncvv4kpyoqajdnb2hi4dthixs65ltmuys2mjoojswyylzfzxdaltjojxwqltmnfxgwlrpcuaaubiaakvmqayablkvsankzabqblaraaa2vsadacwbeaabvleagafmcmaadkwiamakyfaaagvmqayavqkqaankzabqbla",
     skipped: [{ path: "holiday/latest", reason: "symlink" }],

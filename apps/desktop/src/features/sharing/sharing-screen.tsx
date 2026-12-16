@@ -10,7 +10,7 @@ type Props = { paths: string[]; mode: Mode; net: NetSettings; keepByDefault: boo
 export function SharingScreen({ paths, mode, net, keepByDefault, onClose }: Props) {
   const [info, setInfo] = useState<ShareInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [activity, setActivity] = useState<Activity>({ requests: 0, done: 0 });
+  const [activity, setActivity] = useState<Activity>({ connected: false, done: 0 });
   const [keep, setKeep] = useState(keepByDefault);
   // shortcut: "Delivered" assumes one-time; a receiver that finishes after keep-sharing is switched off reads the same.
   const [copied, setCopied] = useState<"ticket" | "link" | "failed" | null>(null);
@@ -50,10 +50,10 @@ export function SharingScreen({ paths, mode, net, keepByDefault, onClose }: Prop
         ? { title: "Delivered", line: "The receiver has every file. This ticket no longer works." }
         : finished
           ? { title: `${activity.done} ${activity.done === 1 ? "receiver" : "receivers"} finished`, line: "Still sharing: anyone with the ticket can download." }
-          : activity.requests > 0
+          : activity.connected
             ? { title: "Receiver connected", line: "They’re reading the offer or downloading." }
             : { title: "Waiting for the receiver", line: "Send them the ticket. File data stays here until they accept." };
-  const level = closed || finished ? "full" : activity.requests > 0 ? "half" : "empty";
+  const level = closed || finished ? "full" : activity.connected ? "half" : "empty";
 
   const copy = async (which: "ticket" | "link", text: string) => {
     try {

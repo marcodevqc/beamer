@@ -138,7 +138,6 @@ async fn one_time_share_refuses_a_second_receiver() {
             eprintln!("second receiver refused: {e:#}");
         }
         assert_eq!(receiver.fetch_offer(share.ticket.clone()).await.is_ok(), keep_sharing);
-        assert!(*share.requests_served().borrow() >= 3, "offer x2 + download were counted");
 
         // The switch works while sharing: on reopens a finished one-time share, off closes it.
         share.set_keep_sharing(!keep_sharing);
@@ -229,4 +228,29 @@ async fn refuses_a_hostile_file_list() {
     }
     assert_eq!(std::fs::read_dir(dest.path()).unwrap().count(), 0, "nothing written");
     router.shutdown().await.unwrap();
+}
+
+/// The sharing screen's "Receiver connected" must clear when the receiver leaves without downloading.
+#[tokio::test]
+async fn receiver_leaving_clears_connected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("a.bin");
+    std::fs::write(&file, pattern(70_000, 4)).unwrap();
+    let sender = Sender::new(endpoint().await, &tmp.path().join("store")).await.unwrap();
+    let share = sender.share(std::slice::from_ref(&file), false).await.unwrap();
+    let mut connected = share.receiver_connected();
+
+    let ep = endpoint().await;
+    let offer = Receiver::new(ep.clone()).fetch_offer(share.ticket.clone()).await.unwrap();
+    let wait = |c: &mut tokio::sync::watch::Receiver<bool>, want: bool| {
+        let mut c = c.clone();
+        async move { tokio::time::timeout(std::time::Duration::from_secs(5), c.wait_for(|on| *on == want)).await.is_ok() }
+    };
+    assert!(wait(&mut connected, true).await, "reading the offer shows a connected receiver");
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(*connected.borrow(), "still connected while the offer is open");
+    drop(offer);
+    assert!(wait(&mut connected, false).await, "receiver left: still shown as connected");
+    drop(share);
+    sender.shutdown().await.unwrap();
 }

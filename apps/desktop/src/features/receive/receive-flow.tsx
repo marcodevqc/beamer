@@ -31,6 +31,8 @@ export function ReceiveFlow({ ticket, directOnly, net, onClose }: Props) {
     );
     return () => {
       on = false;
+      // Leaving (decline, cancel, done) drops the offer and its connection.
+      cancelReceive().catch(() => {});
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- settings only change from Home, never mid-receive
   }, [ticket, directOnly]);

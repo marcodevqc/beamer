@@ -5,7 +5,7 @@
 //! verified sizes, manifest) without downloading file data, then downloads into
 //! `<dest>/.beamer-partial/` and moves each file into place.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -26,7 +26,7 @@ use iroh_blobs::{
     format::collection::Collection,
     get::request::get_hash_seq_and_sizes,
     protocol::{ChunkRanges, ChunkRangesSeq, GetRequest},
-    provider::events::{AbortReason, EventMask, EventSender, ProviderMessage, RequestMode},
+    provider::events::{AbortReason, ConnectMode, EventMask, EventSender, ProviderMessage, RequestMode},
     store::{fs::FsStore, mem::MemStore},
 };
 use n0_future::StreamExt;
@@ -68,8 +68,9 @@ struct OpenShare {
     keep_sharing: bool,
     /// Receivers that reported done.
     done: watch::Sender<u64>,
-    /// Requests served (offer, download, resumes); > 0 means someone has connected.
-    requests: watch::Sender<u64>,
+    /// Open connections that asked for this share; true while any is open.
+    connected: watch::Sender<bool>,
+    conns: HashSet<u64>,
 }
 
 impl OpenShare {
@@ -90,7 +91,7 @@ pub struct Share {
     /// Items left out (symlinks, names Windows can't store, unreadable); also shown to the receiver.
     pub skipped: Vec<Skipped>,
     done: watch::Receiver<u64>,
-    requests: watch::Receiver<u64>,
+    connected: watch::Receiver<bool>,
     shares: Shares,
     _root: TempTag,
 }
@@ -101,9 +102,10 @@ impl Share {
         self.done.clone()
     }
 
-    /// Counts requests served for this share; the first one means a receiver connected.
-    pub fn requests_served(&self) -> watch::Receiver<u64> {
-        self.requests.clone()
+    /// True while a receiver is connected: reading the offer or downloading. Clears when it leaves
+    /// (closed connection, or the idle timeout if it vanished).
+    pub fn receiver_connected(&self) -> watch::Receiver<bool> {
+        self.connected.clone()
     }
 
     /// Switches keep-sharing while sharing. Turning it on reopens a one-time share that already finished.
@@ -126,14 +128,38 @@ impl Sender {
         let store = FsStore::load(store_dir).await?;
         let shares = Shares::default();
         // Every get request is checked: only open shares' roots, never a bare blob from the store.
-        let mask = EventMask { get: RequestMode::Intercept, get_many: RequestMode::Disabled, ..EventMask::DEFAULT };
+        let mask = EventMask {
+            connected: ConnectMode::Notify,
+            get: RequestMode::Intercept,
+            get_many: RequestMode::Disabled,
+            ..EventMask::DEFAULT
+        };
         let (events, mut requests) = EventSender::channel(32, mask);
         let gate = shares.clone();
         tokio::spawn(async move {
             while let Some(msg) = requests.recv().await {
-                if let ProviderMessage::GetRequestReceived(msg) = msg {
-                    let open = gate.lock().unwrap().get(&msg.inner.request.hash).filter(|s| s.serving()).map(|s| s.requests.send_modify(|n| *n += 1)).is_some();
-                    msg.tx.send(if open { Ok(()) } else { Err(AbortReason::Permission) }).await.ok();
+                match msg {
+                    ProviderMessage::GetRequestReceived(msg) => {
+                        let open = gate
+                            .lock()
+                            .unwrap()
+                            .get_mut(&msg.inner.request.hash)
+                            .filter(|s| s.serving())
+                            .map(|s| {
+                                s.conns.insert(msg.inner.connection_id);
+                                s.connected.send_if_modified(|c| !std::mem::replace(c, true));
+                            })
+                            .is_some();
+                        msg.tx.send(if open { Ok(()) } else { Err(AbortReason::Permission) }).await.ok();
+                    }
+                    ProviderMessage::ConnectionClosed(msg) => {
+                        for s in gate.lock().unwrap().values_mut() {
+                            if s.conns.remove(&msg.inner.connection_id) && s.conns.is_empty() {
+                                s.connected.send_replace(false);
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         });
@@ -162,9 +188,12 @@ impl Sender {
         let root = collection.store(&self.store).await?;
         let ticket = BlobTicket::new(self.router.endpoint().addr(), root.hash(), BlobFormat::HashSeq);
         let (done_tx, done) = watch::channel(0);
-        let (requests_tx, requests) = watch::channel(0);
-        self.shares.lock().unwrap().insert(root.hash(), OpenShare { keep_sharing, done: done_tx, requests: requests_tx });
-        Ok(Share { ticket, skipped: gathered.manifest.skipped, done, requests, shares: self.shares.clone(), _root: root })
+        let (connected_tx, connected) = watch::channel(false);
+        self.shares
+            .lock()
+            .unwrap()
+            .insert(root.hash(), OpenShare { keep_sharing, done: done_tx, connected: connected_tx, conns: HashSet::new() });
+        Ok(Share { ticket, skipped: gathered.manifest.skipped, done, connected, shares: self.shares.clone(), _root: root })
     }
 
     /// The id every ticket of this sender carries; see `fingerprint`.
@@ -212,6 +241,8 @@ pub struct Offer {
     pub dirs: Vec<String>,
     /// What the sender left out and why.
     pub skipped: Vec<Skipped>,
+    /// Held open while the offer lives, so the sender sees this receiver until it accepts or drops the offer.
+    _conn: Connection,
 }
 
 impl Offer {
@@ -362,7 +393,7 @@ impl Receiver {
             .chain(std::iter::repeat_n(ChunkRanges::empty(), n - 2))
             .chain([ChunkRanges::all()]);
         let request = GetRequest::new(ticket.hash(), ChunkRangesSeq::from_ranges(ranges));
-        mem.remote().execute_get(conn, request).complete().await?;
+        mem.remote().execute_get(conn.clone(), request).complete().await?;
         let collection = Collection::load(ticket.hash(), &*mem).await?;
         let (manifest_name, manifest_hash) = collection.iter().last().context("empty share")?;
         ensure!(manifest_name == MANIFEST_NAME, "this ticket is not a Beamer share");
@@ -377,7 +408,7 @@ impl Receiver {
             .collect();
         let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
         validate(&names, &manifest.dirs)?;
-        Ok(Offer { ticket, files, dirs: manifest.dirs, skipped: manifest.skipped })
+        Ok(Offer { ticket, files, dirs: manifest.dirs, skipped: manifest.skipped, _conn: conn })
     }
 
     /// Downloads into `dest`, refusing unsafe names, existing files and a too-full disk before any data moves.

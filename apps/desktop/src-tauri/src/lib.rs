@@ -21,6 +21,8 @@ struct Engine {
     /// The last fetched offer and the receiver (with its direct-only setting) that read it.
     offer: Option<(Receiver, Offer)>,
     receiving: Option<AbortHandle>,
+    /// Bumped by `cancel_receive`: an offer that arrives after the page left is dropped, not kept.
+    receive_gen: u64,
 }
 
 #[derive(Serialize)]
@@ -65,10 +67,10 @@ struct ShareInfo {
     fingerprint: String,
 }
 
-/// Sent on every change: requests served (> 0: a receiver connected) and receivers that finished.
+/// Sent on every change: whether a receiver is connected now, and receivers that finished.
 #[derive(Clone, Serialize)]
 struct Activity {
-    requests: u64,
+    connected: bool,
     done: u64,
 }
 
@@ -130,16 +132,16 @@ async fn start_share(
     };
 
     // Ends when the share is dropped (its watch senders go with it) or the page stops listening.
-    let (mut done, mut requests) = (share.receivers_done(), share.requests_served());
+    let (mut done, mut connected) = (share.receivers_done(), share.receiver_connected());
     tauri::async_runtime::spawn(async move {
         loop {
-            let now = Activity { requests: *requests.borrow_and_update(), done: *done.borrow_and_update() };
+            let now = Activity { connected: *connected.borrow_and_update(), done: *done.borrow_and_update() };
             if on_activity.send(now).is_err() {
                 return;
             }
             let changed = tokio::select! {
                 r = done.changed() => r,
-                r = requests.changed() => r,
+                r = connected.changed() => r,
             };
             if changed.is_err() {
                 return;
@@ -175,12 +177,12 @@ async fn fetch_offer(
     let ticket = transfer::parse_ticket(&ticket).map_err(err)?;
     // The receiver goes the way the sender chose: a Private or Anonymous ticket is never fetched directly.
     let net = settings.net(Mode::of(ticket.addr()))?;
-    let receiver = {
+    let (receiver, started_gen) = {
         let mut engine = engine.lock().await;
         if engine.receiver.as_ref().is_none_or(|(had, _)| *had != net) {
             engine.receiver = Some((net.clone(), Receiver::new(net::bind(&net).await.map_err(err)?)));
         }
-        engine.receiver.as_ref().expect("bound above").1.clone().direct_only(direct_only)
+        (engine.receiver.as_ref().expect("bound above").1.clone().direct_only(direct_only), engine.receive_gen)
     };
     let offer = receiver.fetch_offer(ticket).await.map_err(|e| {
         format!("Couldn’t get the offer. The sender may have stopped sharing, or this one-time ticket was already used. ({e:#})")
@@ -194,7 +196,12 @@ async fn fetch_offer(
         total: offer.total_size(),
         space_needed: offer.space_needed(),
     };
-    engine.lock().await.offer = Some((receiver, offer));
+    let mut engine = engine.lock().await;
+    if engine.receive_gen != started_gen {
+        // Dropping the offer closes its connection, so the sender doesn't keep showing us as connected.
+        return Err("Cancelled.".into());
+    }
+    engine.offer = Some((receiver, offer));
     Ok(view)
 }
 
@@ -239,12 +246,16 @@ async fn accept_offer(engine: State<'_, Mutex<Engine>>, dest: PathBuf, on_event:
     }
 }
 
-/// Stops the running download; verified data stays in `<dest>/.beamer-partial` for a resume.
+/// Stops the running download and drops the offer, which closes its connection so the sender sees us leave.
+/// Verified data stays in `<dest>/.beamer-partial` for a resume.
 #[tauri::command]
 async fn cancel_receive(engine: State<'_, Mutex<Engine>>) -> Result<(), String> {
-    if let Some(task) = engine.lock().await.receiving.take() {
+    let mut engine = engine.lock().await;
+    if let Some(task) = engine.receiving.take() {
         task.abort();
     }
+    engine.offer = None;
+    engine.receive_gen += 1;
     Ok(())
 }
 
