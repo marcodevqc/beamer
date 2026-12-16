@@ -1,0 +1,124 @@
+name: Release
+
+# Push a tag that matches the workspace version, e.g. `git tag v0.1.0 && git push origin v0.1.0`.
+# Builds the CLI and the desktop app for Linux and Windows into a draft release,
+# then adds SHA256SUMS and publishes it once every build has passed.
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+  GH_TOKEN: ${{ github.token }}
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  draft:
+    name: Draft release
+    runs-on: ubuntu-24.04
+    outputs:
+      release_id: ${{ steps.create.outputs.id }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tag matches the versions in Cargo.toml and tauri.conf.json
+        run: |
+          cargo_version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          tauri_version=$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)
+          echo "tag $TAG, Cargo.toml $cargo_version, tauri.conf.json $tauri_version"
+          [ "$TAG" = "v$cargo_version" ] && [ "$TAG" = "v$tauri_version" ]
+      - id: create
+        name: Create the draft
+        run: |
+          # 0.x versions are marked as pre-releases.
+          case "$TAG" in v0.*) pre=--prerelease ;; *) pre= ;; esac
+          gh release create "$TAG" --draft $pre --verify-tag --generate-notes --title "Beamer $TAG"
+          echo "id=$(gh api "repos/$GITHUB_REPOSITORY/releases" --jq ".[] | select(.tag_name == \"$TAG\") | .id")" >> "$GITHUB_OUTPUT"
+
+  cli:
+    name: CLI (${{ matrix.os }})
+    needs: draft
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04 so the binary runs on older glibc too.
+          - os: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --release --locked -p beamer-cli
+      - name: Package and upload
+        shell: bash
+        run: |
+          name="beamer-$TAG-${{ matrix.target }}"
+          mkdir "$name"
+          cp README.md LICENSE-MIT LICENSE-APACHE "$name/"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp target/release/beamer.exe "$name/"
+            7z a "$name.zip" "$name" > /dev/null
+            gh release upload "$TAG" "$name.zip"
+          else
+            cp target/release/beamer "$name/"
+            tar czf "$name.tar.gz" "$name"
+            gh release upload "$TAG" "$name.tar.gz"
+          fi
+
+  desktop:
+    name: Desktop (${{ matrix.os }})
+    needs: draft
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Tauri system libraries
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev patchelf
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 9
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: apps/desktop
+      # shortcut: unsigned (Windows SmartScreen warns); add a code-signing certificate before a stable release.
+      - uses: tauri-apps/tauri-action@v1
+        with:
+          projectPath: apps/desktop
+          tauriScript: pnpm tauri
+          releaseId: ${{ needs.draft.outputs.release_id }}
+          tagName: ${{ github.ref_name }}
+
+  publish:
+    name: Checksums and publish
+    needs: [cli, desktop]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: SHA256SUMS
+        run: |
+          mkdir assets && cd assets
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY"
+          sha256sum * > ../SHA256SUMS
+          cat ../SHA256SUMS
+          gh release upload "$TAG" ../SHA256SUMS --repo "$GITHUB_REPOSITORY"
+      - name: Publish
+        run: gh release edit "$TAG" --draft=false --repo "$GITHUB_REPOSITORY"

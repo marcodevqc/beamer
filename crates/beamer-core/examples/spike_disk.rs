@@ -2,6 +2,7 @@
 //! Usage: cargo run --release -p beamer-core --example spike_disk -- <work-dir> [GiB]
 
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::time::Instant;
@@ -16,7 +17,11 @@ fn on_disk(p: &Path) -> u64 {
     if md.is_dir() {
         std::fs::read_dir(p).map(|rd| rd.flatten().map(|e| on_disk(&e.path())).sum()).unwrap_or(0)
     } else {
-        md.blocks() * 512
+        #[cfg(unix)]
+        return md.blocks() * 512;
+        // shortcut: the spike measures on Linux; elsewhere it counts logical size, not allocated blocks.
+        #[cfg(not(unix))]
+        return md.len();
     }
 }
 
