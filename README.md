@@ -92,7 +92,11 @@ The ticket is shortened above. `send` prints only the ticket on stdout and every
 
 ## Install
 
-Download the CLI or the desktop app for Linux (`.deb`, `.rpm`, `.AppImage`) or Windows (`.msi`, setup `.exe`) from [Releases](https://github.com/marcodevqc/beamer/releases), and check it against `SHA256SUMS`. The builds aren't code-signed yet, so Windows SmartScreen will warn before the first run.
+Download the CLI or the desktop app for Linux (`.deb`, `.rpm`, `.AppImage`), Windows (`.msi`, setup `.exe`) or macOS (universal `.dmg` for Apple Silicon and Intel) from [Releases](https://github.com/marcodevqc/beamer/releases), and check it against `SHA256SUMS`.
+
+The builds aren't signed with a developer certificate yet:
+- **Windows:** SmartScreen warns before the first run.
+- **macOS:** the app is blocked the first time. Open it once, then allow it under System Settings → Privacy & Security → Open Anyway. For the CLI, run `xattr -d com.apple.quarantine beamer` after unpacking.
 
 Or build from source with Rust 1.91 or newer:
 
@@ -128,7 +132,7 @@ Beamer ran at about the SSD's write speed, so here the disk was the limit, not t
 
 ## Status
 
-Beamer is **pre-release**. The core, CLI and desktop app work end to end, with integration tests for sending, resuming, hostile file lists, the direct-only gate, all three privacy modes and existing-file handling. Still to do: runs across real networks, code signing, and testing on macOS (it may work there, but nobody has tried). The plan is in [`docs/spec.md`](docs/spec.md) and [`docs/tickets/v1.md`](docs/tickets/v1.md); the design decisions are in [`docs/adr/`](docs/adr).
+Beamer is **pre-release**. The core, CLI and desktop app work end to end, with integration tests for sending, resuming, hostile file lists, the direct-only gate, all three privacy modes and existing-file handling. Still to do: runs across real networks, code signing, and testing on a real Mac (macOS builds and tests pass in CI, but nobody has used the app on one yet). The plan is in [`docs/spec.md`](docs/spec.md) and [`docs/tickets/v1.md`](docs/tickets/v1.md); the design decisions are in [`docs/adr/`](docs/adr).
 
 Not planned for v1: short word codes (they need a rendezvous server), piping binary stdin, and LAN discovery.
 
