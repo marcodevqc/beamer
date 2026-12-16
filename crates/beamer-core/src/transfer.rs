@@ -486,6 +486,16 @@ impl Receiver {
             .iter()
             .map(|d| safe_join(&dest, d).with_context(|| format!("unsafe folder name {d:?}")))
             .collect::<Result<Vec<_>>>()?;
+        // `validate` refuses the scratch folder by name; this catches aliases it can't see (Windows 8.3
+        // short names like BEAMER~1, symlinks already in dest) by where each path really resolves.
+        let scratch = dest.join(PARTIAL_DIR);
+        std::fs::create_dir_all(&scratch)?;
+        let scratch_real = std::fs::canonicalize(&scratch)?;
+        if let Err(e) = targets.iter().chain(&dirs).try_for_each(|t| outside(t, &dest, &scratch_real)) {
+            // Empty on a first try; a resume's verified data stays (remove_dir only removes empty folders).
+            std::fs::remove_dir(&scratch).ok();
+            return Err(e);
+        }
 
         let store = FsStore::load(dest.join(PARTIAL_DIR)).await?;
         let result = match self.connect(&offer.ticket).await {
@@ -523,6 +533,17 @@ impl Receiver {
         conn.closed().await;
         Ok(())
     }
+}
+
+/// Errors if `path` would land in `scratch_real`: resolves its nearest existing parent (inside `dest`).
+fn outside(path: &Path, dest: &Path, scratch_real: &Path) -> Result<()> {
+    let mut existing = path.parent().context("no parent folder")?;
+    while existing != dest && existing.symlink_metadata().is_err() {
+        existing = existing.parent().context("no parent folder")?;
+    }
+    let real = std::fs::canonicalize(existing).with_context(|| format!("can't resolve {}", existing.display()))?;
+    ensure!(!real.starts_with(scratch_real), "{} would land inside Beamer's scratch folder", path.display());
+    Ok(())
 }
 
 /// `name (1).ext`, `name (2).ext`, …: the first that is neither on disk nor planned.

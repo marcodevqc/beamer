@@ -329,3 +329,27 @@ async fn existing_files_refuse_replace_or_keep_both() {
     let err = receiver.clone().on_clash(OnClash::Replace).accept(&offer, &folder, |_| {}).await.unwrap_err();
     assert!(err.to_string().contains("is a folder"), "{err}");
 }
+
+/// A path that resolves into `.beamer-partial` through an alias (here a symlink in dest; on Windows
+/// an 8.3 short name) is refused before anything is written.
+#[cfg(unix)]
+#[tokio::test]
+async fn aliases_of_the_scratch_folder_are_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("src");
+    std::fs::create_dir_all(src.join("link")).unwrap();
+    std::fs::write(src.join("link/blobs.db"), b"evil").unwrap();
+    let dest = tmp.path().join("dest");
+    std::fs::create_dir_all(dest.join(PARTIAL_DIR)).unwrap();
+    std::fs::write(dest.join(PARTIAL_DIR).join("keep"), b"verified data").unwrap();
+    std::os::unix::fs::symlink(dest.join(PARTIAL_DIR), dest.join("link")).unwrap();
+
+    let sender = Sender::new(endpoint().await, &tmp.path().join("store")).await.unwrap();
+    let share = sender.share(&[src.join("link")], false, &[]).await.unwrap();
+    let receiver = Receiver::new(endpoint().await);
+    let offer = receiver.fetch_offer(share.ticket.clone()).await.unwrap();
+    let err = receiver.accept(&offer, &dest, |_| {}).await.unwrap_err();
+    assert!(err.to_string().contains("scratch folder"), "{err}");
+    assert!(!dest.join(PARTIAL_DIR).join("blobs.db").exists());
+    assert_eq!(std::fs::read(dest.join(PARTIAL_DIR).join("keep")).unwrap(), b"verified data", "a resume's data stays");
+}
