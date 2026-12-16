@@ -77,7 +77,7 @@ Send files of any size (500 GB+) between two computers on different networks. En
 
 ## Platforms and release
 
-Linux + Windows. GitHub Actions on tag: Linux AppImage + .deb + CLI binary, Windows MSI/NSIS + CLI exe, unsigned (README notes SmartScreen). Repo stays local until v1 works.
+Linux + Windows. GitHub Actions on tag: Linux AppImage + .deb + CLI binary, Windows MSI/NSIS + CLI exe, unsigned (README notes SmartScreen). Public at github.com/marcodevqc/beamer; prebuilt releases wait for T14.
 
 ## Out of scope (v1)
 

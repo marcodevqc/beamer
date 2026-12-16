@@ -1,0 +1,155 @@
+<h1 align="center">Beamer</h1>
+
+<p align="center">
+  <b>Send files of any size straight to another computer.</b><br>
+  End-to-end encrypted, peer to peer, resumable. No account, no upload, no port forwarding.
+</p>
+
+<p align="center">
+  <a href="https://github.com/marcodevqc/beamer/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/marcodevqc/beamer/actions/workflows/ci.yml/badge.svg"></a>
+  <img alt="License: MIT or Apache-2.0" src="https://img.shields.io/badge/license-MIT%20%2F%20Apache--2.0-blue">
+  <img alt="Status: pre-release" src="https://img.shields.io/badge/status-pre--release-orange">
+</p>
+
+<p align="center">
+  <img src="docs/images/offer.png" alt="Beamer's offer screen: 5 files, 11.6 GB, Private mode, fingerprint, the file list, free space, and a Keep both / Replace choice for files already in the folder" width="900">
+</p>
+
+Pick a folder, send the ticket, and the other side downloads it directly from your disk: a 500 GB folder works the same as a photo. If the connection drops, or either computer reboots, running the same ticket again picks up from the last verified chunk.
+
+Beamer is a Rust core with two front ends: a **CLI** and a **desktop app** (Tauri). It is built on [iroh](https://github.com/n0-computer/iroh) for QUIC connections, hole punching and relays, and [iroh-blobs](https://github.com/n0-computer/iroh-blobs) for BLAKE3-verified streaming.
+
+## Why Beamer
+
+- **Fast.** On one machine it moved a 10 GB file at 3.20 Gbit/s, about the speed of the SSD ([benchmark](#benchmark)).
+- **Nothing is copied.** The sender reads files where they are. The receiver downloads into the destination's own disk and finishes with a move, so peak disk use is the file size plus about 1%.
+- **You see it before you take it.** The receiver gets the offer first: names, verified sizes, what was left out, and whether it fits. Nothing downloads until you accept.
+- **Hostile names are refused.** `../`, absolute paths, Windows device names (`CON`, `NUL`…), illegal characters and names that would collide on a case-insensitive disk are all rejected before anything touches the disk. Links in the destination can't lead files outside it.
+- **Resumes.** Interrupted transfers continue from what's already verified on disk, even across restarts.
+- **Shows the real path.** A live badge says whether data is going direct or through a relay, over IPv4 or IPv6, and the round-trip time. `--direct-only` refuses relayed data outright.
+- **Existing files are your call.** Stop, replace (only after the new file is verified), or keep both as `name (1).ext`. Identical files are left alone.
+
+## Privacy modes
+
+Chosen by the sender for each share. The receiver reads the mode from the ticket and can't downgrade it.
+
+| Mode | Who sees your IP | Speed |
+|---|---|---|
+| **Fast** (default) | The receiver, and the relay if one is needed | Direct when possible |
+| **Private** | The relay only. The ticket carries no IP addresses, and data always goes through the relay. | Whatever the relay carries |
+| **Anonymous** | Nobody: both sides go through Tor (needs the `tor` daemon) | Slow (about 1 MB/s measured on localhost) |
+
+- Every connection uses QUIC with TLS 1.3 and the **post-quantum hybrid key exchange X25519MLKEM768**. Endpoints are authenticated with Ed25519. Beamer adds no cryptography of its own.
+- Both screens show a short **fingerprint** of the sender's key (`6IZQ-IB23-F65C-UWTP`). Compare it by voice or chat to be sure the ticket is theirs.
+- **Your own relay** can replace the public n0 relays (`--relay https://…`, or in Settings).
+- A new key every run, and no telemetry, analytics or crash reporting.
+
+<p align="center">
+  <img src="docs/images/sharing.png" alt="The sharing screen: mode, fingerprint, the ticket with copy buttons and a QR code of the beam:// link" width="900">
+</p>
+<p align="center"><sub>Screenshots from the browser preview of the desktop app, with sample network values.</sub></p>
+
+## CLI
+
+```console
+$ beamer send holiday --exclude '*.tmp'
+Fast: direct when possible, relay fallback. Anyone with the ticket sees the sender's IP; the two computers see each other's.
+Preparing 1 item(s)… (hashing; large files take a while)
+
+On the other computer:
+  beamer receive blobaasy3i34ghzqjavidwdwzh4dqasfeb5hpqvlzr53qx3ahfrhjmuo4aataafnkwibr2…
+
+Fingerprint: ONG2-JB74-646Z-27M5  (the receiver sees the same code)
+One-time ticket: stops after the first receiver finishes. Ctrl-C to cancel.
+```
+
+```console
+$ beamer receive blobaasy3i34ghzqjavidwdwzh4dqasfeb5hpqvlzr53qx3ahfrhjmuo4aataafnkwibr2… --to ~/Downloads
+Connecting…
+Offer: 2 file(s), 32.00 MB
+Fingerprint: ONG2-JB74-646Z-27M5  (compare with the sender's)
+    30.00 MB  holiday/day-1.mkv
+     2.00 MB  holiday/photos/IMG_0412.heic
+
+Save to /home/you/Downloads? [y/N] y
+[####################] 100.0%  32.00 MB / 32.00 MB  76.76 MB/s  0 s left  direct IPv4 0 ms
+Done: 32.00 MB in 0.4 s (76.76 MB/s)
+```
+
+The ticket is shortened above. `send` prints only the ticket on stdout and everything else on stderr, so `beamer send … | wl-copy` works.
+
+| Command | |
+|---|---|
+| `beamer send <paths…>` | Share files and folders. One-time by default; `--keep-sharing` serves until you stop it. |
+| `beamer send --text "hi"` / `--text -` | Send a message (up to 1 MB). The receiver reads it with the offer and nothing is written to disk. |
+| `--mode fast\|private\|anonymous` | Pick the privacy mode. |
+| `--exclude .git,node_modules,'*.tmp'` | Leave out names (case-insensitive; `*.x` matches by ending). |
+| `--qr` | Also print the `beam://` link as a QR code. |
+| `beamer receive <ticket\|beam://…>` | Read the offer, then accept. Run it again to resume. |
+| `--to <dir>` `--yes` `--direct-only` | Choose the destination, skip the prompt, refuse relays. |
+| `--overwrite` / `--keep-both` | What to do with files already in the destination. |
+| `beamer completions <shell>` | Shell completions (bash, zsh, fish, …). |
+
+## Install
+
+There are no prebuilt binaries yet. Build from source with Rust 1.91 or newer.
+
+```sh
+# CLI
+cargo install --locked --path crates/beamer-cli
+# without Anonymous mode (drops the experimental Tor transport):
+cargo install --locked --path crates/beamer-cli --no-default-features
+```
+
+The desktop app needs Node.js, pnpm and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS:
+
+```sh
+cd apps/desktop
+pnpm install
+pnpm tauri dev      # or: pnpm tauri build
+```
+
+For Anonymous mode, both computers run the `tor` daemon with a control port: `tor --ControlPort 9051 --CookieAuthentication 0`. That control port has no password, so keep it bound to localhost, which is tor's default.
+
+## Benchmark
+
+One machine (loopback), a 10 GB random file, SATA SSD (btrfs). `scripts/bench` reproduces it.
+
+| Tool | Transfer | Gbit/s | Peak disk vs file |
+|---|---|---|---|
+| **beamer** | 25.0 s | **3.20** | +0.9% |
+| magic-wormhole 0.25.0 | 45.3 s | 1.77 | +0.4% |
+| sendme 0.37.3 | 47.7 s | 1.68 | +1.3% |
+| croc 10.7.0 | 81.2 s | 0.99 | +0.4% |
+
+Beamer ran at about the SSD's write speed, so here the disk was the limit, not the network. LAN and cross-network runs are still to do (`REMOTE=user@host scripts/bench`).
+
+## Status
+
+Beamer is **pre-release**. The core, CLI and desktop app work end to end, with integration tests for sending, resuming, hostile file lists, the direct-only gate, all three privacy modes and existing-file handling. Still to do: runs across real networks, release builds for Linux and Windows, and testing on macOS (it may work there, but nobody has tried). The plan is in [`docs/spec.md`](docs/spec.md) and [`docs/tickets/v1.md`](docs/tickets/v1.md); the design decisions are in [`docs/adr/`](docs/adr).
+
+Not planned for v1: short word codes (they need a rendezvous server), piping binary stdin, and LAN discovery.
+
+## Project layout
+
+```
+crates/beamer-core   the engine: sharing, offers, transfer, resume, privacy modes (no UI)
+crates/beamer-cli    the `beamer` command
+apps/desktop         Tauri v2 + React desktop app
+docs/                spec, ADRs, tickets, glossary
+scripts/bench        benchmark against croc, magic-wormhole and sendme
+```
+
+```sh
+cargo test --workspace                                      # core + CLI tests
+cargo clippy --workspace --all-targets -- -D warnings
+cd apps/desktop && pnpm install && pnpm build && pnpm lint  # desktop front end
+```
+
+## Security
+
+Please report vulnerabilities privately; see [SECURITY.md](SECURITY.md).
+
+## License
+
+Licensed under either of [Apache License, Version 2.0](LICENSE-APACHE) or [MIT license](LICENSE-MIT), at your option. Unless you explicitly state otherwise, any contribution you intentionally submit for inclusion in this work, as defined in the Apache-2.0 license, is dual-licensed as above, without any additional terms or conditions.

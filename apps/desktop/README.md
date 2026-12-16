@@ -1,32 +1,14 @@
-# React + TypeScript + Vite
+# Beamer desktop
 
-This template provides a minimal setup to get React working in Vite with HMR and some Oxlint rules.
+The desktop app: Tauri v2 with React 19, TypeScript and Tailwind v4. The Rust side (`src-tauri/`) calls `beamer-core` and forwards progress to the UI over a Tauri channel.
 
-Currently, two official plugins are available:
-
-- [@vitejs/plugin-react](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react) uses [Oxc](https://oxc.rs)
-- [@vitejs/plugin-react-swc](https://github.com/vitejs/vite-plugin-react/blob/main/packages/plugin-react-swc) uses [SWC](https://swc.rs/)
-
-## React Compiler
-
-The React Compiler is not enabled on this template because of its impact on dev & build performances. To add it, see [this documentation](https://react.dev/learn/react-compiler/installation).
-
-## Expanding the Oxlint configuration
-
-If you are developing a production application, we recommend enabling type-aware lint rules by installing `tsrs` and editing `.oxlintrc.json`:
-
-```json
-{
-  "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": ["react", "typescript", "oxc"],
-  "options": {
-    "typeAware": true
-  },
-  "rules": {
-    "react/rules-of-hooks": "error",
-    "react/only-export-components": ["warn", { "allowConstantExport": true }]
-  }
-}
+```sh
+pnpm install
+pnpm tauri dev     # the app, with the real engine
+pnpm dev           # browser preview at http://localhost:1420, with sample data
+pnpm build && pnpm lint
 ```
 
-See the [Oxlint rules documentation](https://oxc.rs/docs/guide/usage/linter/rules) for the full list of rules and categories.
+The browser preview has no engine: file pickers are disabled and the network readings are sample values. `#sample-sharing` in the URL opens the sharing screen.
+
+Screens live in `src/features/<feature>/`. `src/lib/engine.ts` wraps every engine command; the Send panel also listens for drag-and-drop through Tauri's webview API.
