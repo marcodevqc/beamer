@@ -34,8 +34,8 @@ async fn sends_files_and_they_arrive_identical() {
     assert_eq!(
         offer.files,
         vec![
-            OfferFile { name: "movie.mkv".into(), size: big.len() as u64 },
-            OfferFile { name: "empty.txt".into(), size: 0 },
+            OfferFile { name: "movie.mkv".into(), size: big.len() as u64, hash: iroh_blobs::Hash::new(&big) },
+            OfferFile { name: "empty.txt".into(), size: 0, hash: iroh_blobs::Hash::new(b"") },
         ]
     );
     assert!(!dest.join(PARTIAL_DIR).exists(), "reading the offer must not touch the destination");
@@ -61,10 +61,8 @@ async fn sends_files_and_they_arrive_identical() {
     assert!(!dest.join(PARTIAL_DIR).exists(), "scratch dir is cleaned up");
     assert!(last > 0, "progress was reported");
 
-    // A second accept into the same place refuses to overwrite.
-    let err = receiver.accept(&offer, &dest, |_| {}).await.unwrap_err();
-    assert!(err.to_string().contains("already exists"), "{err}");
-    assert_eq!(std::fs::read(dest.join("movie.mkv")).unwrap(), big);
+    // The same files again are not a clash: they're already in place.
+    assert_eq!(offer.existing(&dest), 0);
 
     drop(share);
     sender.shutdown().await.unwrap();
@@ -352,4 +350,62 @@ async fn aliases_of_the_scratch_folder_are_refused() {
     assert!(err.to_string().contains("scratch folder"), "{err}");
     assert!(!dest.join(PARTIAL_DIR).join("blobs.db").exists());
     assert_eq!(std::fs::read(dest.join(PARTIAL_DIR).join("keep")).unwrap(), b"verified data", "a resume's data stays");
+}
+
+/// Checked before any data moves: an identical file is left in place (what a resume after an
+/// interrupted move finds), a link can't lead out of dest, a file can't sit where a folder goes.
+#[cfg(unix)]
+#[tokio::test]
+async fn in_place_files_links_out_and_files_in_the_way() {
+    let tmp = tempfile::tempdir().unwrap();
+    let src = tmp.path().join("docs");
+    std::fs::create_dir_all(&src).unwrap();
+    std::fs::write(src.join("a.txt"), b"same").unwrap();
+    std::fs::write(src.join("b.txt"), b"new").unwrap();
+    let sender = Sender::new(endpoint().await, &tmp.path().join("store")).await.unwrap();
+    let share = sender.share(&[src], true, &[]).await.unwrap();
+    let receiver = Receiver::new(endpoint().await);
+    let offer = receiver.fetch_offer(share.ticket.clone()).await.unwrap();
+
+    // Identical a.txt: not a clash, kept; b.txt still arrives under the default Refuse.
+    let resumed = tmp.path().join("resumed");
+    std::fs::create_dir_all(resumed.join("docs")).unwrap();
+    std::fs::write(resumed.join("docs/a.txt"), b"same").unwrap();
+    assert_eq!(offer.existing(&resumed), 0);
+    let mut total = None;
+    receiver
+        .accept(&offer, &resumed, |e| {
+            if let Event::Progress(p) = e {
+                total = Some(p.total);
+            }
+        })
+        .await
+        .unwrap();
+    assert_eq!(total, Some(3), "only b.txt is fetched");
+    assert_eq!(std::fs::read(resumed.join("docs/b.txt")).unwrap(), b"new");
+    assert!(!resumed.join("docs/a (1).txt").exists());
+
+    // Same size, other content: still a clash.
+    let other = tmp.path().join("other");
+    std::fs::create_dir_all(other.join("docs")).unwrap();
+    std::fs::write(other.join("docs/a.txt"), b"diff").unwrap();
+    assert_eq!(offer.existing(&other), 1);
+
+    // dest/docs is a link to a folder outside dest.
+    let outside = tmp.path().join("outside");
+    std::fs::create_dir_all(&outside).unwrap();
+    let linked = tmp.path().join("linked");
+    std::fs::create_dir_all(&linked).unwrap();
+    std::os::unix::fs::symlink(&outside, linked.join("docs")).unwrap();
+    let err = receiver.accept(&offer, &linked, |_| {}).await.unwrap_err();
+    assert!(err.to_string().contains("leads outside"), "{err}");
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+
+    // dest/docs is a file.
+    let blocked = tmp.path().join("blocked");
+    std::fs::create_dir_all(&blocked).unwrap();
+    std::fs::write(blocked.join("docs"), b"x").unwrap();
+    let err = receiver.accept(&offer, &blocked, |_| {}).await.unwrap_err();
+    assert!(err.to_string().contains("needs a folder"), "{err}");
+    assert!(!blocked.join(PARTIAL_DIR).exists(), "refused before anything was downloaded");
 }

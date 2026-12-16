@@ -17,7 +17,7 @@ use iroh::{
     protocol::{AcceptError, ProtocolHandler, Router},
 };
 use iroh_blobs::{
-    BlobFormat, BlobsProtocol, Hash, HashAndFormat,
+    BlobFormat, BlobsProtocol, Hash,
     api::{
         TempTag,
         blobs::{AddPathOptions, ExportMode, ExportOptions, ImportMode},
@@ -241,6 +241,26 @@ impl ProtocolHandler for DoneProtocol {
 pub struct OfferFile {
     pub name: String,
     pub size: u64,
+    /// BLAKE3 of the content, as the download will verify it.
+    pub hash: Hash,
+}
+
+impl OfferFile {
+    /// `target` already holds exactly this file (same size, same BLAKE3): it is left as it is. Also how a
+    /// resume skips files it moved into place before it was interrupted.
+    // shortcut: hashes on the calling thread and only on a size match; move to spawn_blocking if a UI stalls.
+    fn in_place(&self, target: &Path) -> bool {
+        let same = || -> std::io::Result<bool> {
+            let meta = target.symlink_metadata()?;
+            if !meta.is_file() || meta.len() != self.size {
+                return Ok(false);
+            }
+            let mut hasher = blake3::Hasher::new();
+            hasher.update_reader(std::fs::File::open(target)?)?;
+            Ok(Hash::from(hasher.finalize()) == self.hash)
+        };
+        same().unwrap_or(false)
+    }
 }
 
 /// What the sender offers, read before anything is downloaded. Sizes are verified (BLAKE3 last chunk);
@@ -272,14 +292,21 @@ impl Offer {
 
     /// Disk needed in the destination: the files, their hash trees (~1/256) and some headroom.
     pub fn space_needed(&self) -> u64 {
-        let total = self.total_size();
-        total.saturating_add(total / 128).saturating_add(16 << 20)
+        space_for(self.total_size())
     }
 
-    /// Offered files already in `dest`, so the UI can ask (see `OnClash`) before anything downloads.
+    /// Offered files already in `dest` with other content, so the UI can ask (see `OnClash`) before
+    /// anything downloads. Identical files don't count: they are left in place.
     pub fn existing(&self, dest: &Path) -> usize {
-        self.files.iter().filter(|f| safe_join(dest, &f.name).is_ok_and(|t| t.symlink_metadata().is_ok())).count()
+        self.files
+            .iter()
+            .filter(|f| safe_join(dest, &f.name).is_ok_and(|t| t.symlink_metadata().is_ok() && !f.in_place(&t)))
+            .count()
     }
+}
+
+fn space_for(total: u64) -> u64 {
+    total.saturating_add(total / 128).saturating_add(16 << 20)
 }
 
 /// Free bytes on the filesystem holding `dest`, for the Accept preflight (R11).
@@ -442,7 +469,7 @@ impl Receiver {
             .iter()
             .take(n - 2)
             .zip(&sizes[1..n - 1])
-            .map(|((name, _), &size)| OfferFile { name: name.clone(), size })
+            .map(|((name, hash), &size)| OfferFile { name: name.clone(), size, hash: *hash })
             .collect();
         let names: Vec<&str> = files.iter().map(|f| f.name.as_str()).collect();
         validate(&names, &manifest.dirs)?;
@@ -460,26 +487,32 @@ impl Receiver {
         ensure!(offer.text.is_none(), "this share is a text message: read it with take_text, nothing to save");
         let dest = std::path::absolute(dest)?;
         ensure!(dest.is_dir(), "{} is not a folder", dest.display());
-        let mut targets = offer
+        let targets = offer
             .files
             .iter()
             .map(|f| safe_join(&dest, &f.name).with_context(|| format!("unsafe file name {:?}", f.name)))
             .collect::<Result<Vec<_>>>()?;
         // Every name this offer writes, so a "keep both" name never lands on another file of the same offer.
         let mut planned: HashSet<PathBuf> = targets.iter().cloned().collect();
-        for target in &mut targets {
+        // None: already in place (identical, or moved there before a resume), nothing to move.
+        let mut moves: Vec<Option<PathBuf>> = Vec::with_capacity(targets.len());
+        for (file, mut target) in offer.files.iter().zip(targets) {
             // symlink_metadata: a symlink counts as there, and is never followed.
-            let Ok(meta) = target.symlink_metadata() else { continue };
-            match self.on_clash {
-                // A crash between two exports at the very end also lands here on resume.
-                OnClash::Refuse => anyhow::bail!("{} already exists: choose to replace it or keep both", target.display()),
-                OnClash::Replace => ensure!(!meta.is_dir(), "{} is a folder: only files are replaced", target.display()),
-                // shortcut: a resume after a crash mid-export keeps both again (`x (2)`), fine until it bites.
-                OnClash::KeepBoth => {
-                    *target = free_name(target, &planned);
-                    planned.insert(target.clone());
+            if let Ok(meta) = target.symlink_metadata() {
+                if file.in_place(&target) {
+                    moves.push(None);
+                    continue;
+                }
+                match self.on_clash {
+                    OnClash::Refuse => anyhow::bail!("{} already exists: choose to replace it or keep both", target.display()),
+                    OnClash::Replace => ensure!(!meta.is_dir(), "{} is a folder: only files are replaced", target.display()),
+                    OnClash::KeepBoth => {
+                        target = free_name(&target, &planned);
+                        planned.insert(target.clone());
+                    }
                 }
             }
+            moves.push(Some(target));
         }
         let dirs = offer
             .dirs
@@ -491,7 +524,9 @@ impl Receiver {
         let scratch = dest.join(PARTIAL_DIR);
         std::fs::create_dir_all(&scratch)?;
         let scratch_real = std::fs::canonicalize(&scratch)?;
-        if let Err(e) = targets.iter().chain(&dirs).try_for_each(|t| outside(t, &dest, &scratch_real)) {
+        let dest_real = std::fs::canonicalize(&dest)?;
+        let folders = moves.iter().flatten().filter_map(|t| t.parent()).chain(dirs.iter().map(PathBuf::as_path));
+        if let Err(e) = folders.into_iter().try_for_each(|f| check_folder(f, &dest_real, &scratch_real)) {
             // Empty on a first try; a resume's verified data stays (remove_dir only removes empty folders).
             std::fs::remove_dir(&scratch).ok();
             return Err(e);
@@ -501,7 +536,7 @@ impl Receiver {
         let result = match self.connect(&offer.ticket).await {
             Ok(conn) => {
                 let replace = self.on_clash == OnClash::Replace;
-                download(&store, conn, self.direct_only, replace, offer, &dest, &targets, &mut on_event).await
+                download(&store, conn, self.direct_only, replace, offer, &dest, &moves, &mut on_event).await
             }
             Err(e) => Err(e),
         };
@@ -535,14 +570,18 @@ impl Receiver {
     }
 }
 
-/// Errors if `path` would land in `scratch_real`: resolves its nearest existing parent (inside `dest`).
-fn outside(path: &Path, dest: &Path, scratch_real: &Path) -> Result<()> {
-    let mut existing = path.parent().context("no parent folder")?;
-    while existing != dest && existing.symlink_metadata().is_err() {
+/// Checks a folder the offer writes into, through its nearest existing part (`safe_join` put it under
+/// dest): that part must be a folder, really inside dest (R12, a link can lead out), and not the scratch
+/// store. Before any data moves, so a 500 GB download can't fail at the very end on a file in the way.
+fn check_folder(folder: &Path, dest_real: &Path, scratch_real: &Path) -> Result<()> {
+    let mut existing = folder;
+    while existing.symlink_metadata().is_err() {
         existing = existing.parent().context("no parent folder")?;
     }
     let real = std::fs::canonicalize(existing).with_context(|| format!("can't resolve {}", existing.display()))?;
-    ensure!(!real.starts_with(scratch_real), "{} would land inside Beamer's scratch folder", path.display());
+    ensure!(real.is_dir(), "{} is a file, but the offer needs a folder there", existing.display());
+    ensure!(real.starts_with(dest_real), "{} leads outside {} (a link)", existing.display(), dest_real.display());
+    ensure!(!real.starts_with(scratch_real), "{} would land inside Beamer's scratch folder", folder.display());
     Ok(())
 }
 
@@ -564,15 +603,20 @@ async fn download(
     replace: bool,
     offer: &Offer,
     dest: &Path,
-    targets: &[PathBuf],
+    targets: &[Option<PathBuf>],
     on_event: &mut impl FnMut(Event),
 ) -> Result<Received> {
-    let total = offer.total_size();
-    let content = HashAndFormat::hash_seq(offer.ticket.hash());
+    // Only files not already in place, plus the name list (child 0) and the manifest (last) for the export.
+    let total = offer.files.iter().zip(targets).filter(|(_, t)| t.is_some()).fold(0u64, |sum, (f, _)| sum.saturating_add(f.size));
+    let ranges = [ChunkRanges::all(), ChunkRanges::all()]
+        .into_iter()
+        .chain(targets.iter().map(|t| if t.is_some() { ChunkRanges::all() } else { ChunkRanges::empty() }))
+        .chain([ChunkRanges::all()]);
+    let request = Arc::new(GetRequest::new(offer.ticket.hash(), ChunkRangesSeq::from_ranges(ranges)));
     // Includes the small list blobs, hence the clamp.
-    let resumed = store.remote().local(content).await?.local_bytes().min(total);
+    let resumed = store.remote().local_for_request(request.clone()).await?.local_bytes().min(total);
     // Bytes already in .beamer-partial/ are already taken from the free space.
-    let needed = offer.space_needed().saturating_sub(resumed);
+    let needed = space_for(total).saturating_sub(resumed);
     let available = available_space(dest)?;
     ensure!(
         available >= needed,
@@ -588,10 +632,14 @@ async fn download(
     let mut downloaded = 0;
     // One pass per request; direct-only cancels the request on relay and starts a new one from what's on disk.
     'request: loop {
-        let base = store.remote().local(content).await?.local_bytes().min(total);
+        let local = store.remote().local_for_request(request.clone()).await?;
+        if local.is_complete() {
+            break 'request;
+        }
+        let base = local.local_bytes().min(total);
         let mut sent = 0;
         let mut paths = conn.paths_stream();
-        let stream = store.remote().fetch(conn.clone(), content).stream();
+        let stream = store.remote().execute_get(conn.clone(), local.missing()).stream();
         let mut stream = std::pin::pin!(stream);
         'stream: loop {
             tokio::select! {
@@ -633,6 +681,7 @@ async fn download(
     let collection = Collection::load(offer.ticket.hash(), &**store).await?;
     ensure!(collection.len() == targets.len() + 1, "file list does not match the offer");
     for ((_, hash), target) in collection.iter().zip(targets) {
+        let Some(target) = target else { continue };
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
