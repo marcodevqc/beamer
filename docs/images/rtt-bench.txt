@@ -1,0 +1,10 @@
+rtt  20 ms  iroh    47.68 s     360 Mbit/s  via proxy 103%
+rtt  20 ms  beamer  46.36 s     371 Mbit/s  via proxy 103%
+rtt  50 ms  iroh    99.10 s     173 Mbit/s  via proxy 103%
+rtt  50 ms  beamer  43.13 s     398 Mbit/s  via proxy 103%
+rtt 100 ms  iroh   186.54 s      92 Mbit/s  via proxy 103%
+rtt 100 ms  beamer  42.80 s     401 Mbit/s  via proxy 103%
+rtt 200 ms  iroh   366.98 s      47 Mbit/s  via proxy 103%
+rtt 200 ms  beamer  22.16 s     775 Mbit/s  via proxy 103%
+
+[exited with code 0]

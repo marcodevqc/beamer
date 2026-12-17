@@ -21,7 +21,7 @@ Beamer is a Rust core with two front ends: a **CLI** and a **desktop app** (Taur
 
 ## Why Beamer
 
-- **Fast.** It moved 10 GB at 2.3 Gbit/s on one machine: level with sendme (same engine), ahead of magic-wormhole and twice as fast as croc ([benchmark](#benchmark)).
+- **Fast.** QUIC windows sized for long links: at 100 ms round trip it moved data at 401 Mbit/s where iroh's defaults (which sendme uses) manage 92. In memory it transfers 46% faster than sendme, and it hashes a folder on every core ([benchmark](#benchmark)).
 - **Nothing is copied.** The sender reads files where they are. The receiver downloads into the destination's own disk and finishes with a move, so peak disk use is the file size plus about 1%.
 - **You see it before you take it.** The receiver gets the offer first: names, verified sizes, what was left out, and whether it fits. Nothing downloads until you accept.
 - **Hostile names are refused.** `../`, absolute paths, Windows device names (`CON`, `NUL`…), illegal characters and names that would collide on a case-insensitive disk are all rejected before anything touches the disk. Links in the destination can't lead files outside it.
@@ -132,7 +132,25 @@ One machine (loopback), a 10 GB random file, SATA SSD (btrfs). `scripts/bench` r
 | magic-wormhole 0.25.0 | 42.1 s | 1.90 | +1.2% |
 | croc 10.7.0 | 71.8 s | 1.11 | +1.2% |
 
-Beamer and sendme tie here because the SSD is the limit for both: they move data with the same engine, iroh-blobs. With the disk out of the way (a 4 GB file sent and received in RAM, `/dev/shm`, three alternating rounds), Beamer was faster in every round: 5.6–5.8 Gbit/s against sendme's 4.3–4.6 once warm. The numbers vary a lot between runs on the same machine, depending on the page cache. An earlier run measured Beamer at 3.20 Gbit/s, but the file had just been written, so Beamer (which runs first) read it from RAM. A run on a busy machine measured 1.70. Read the table as a ranking, not exact speeds. LAN and cross-network runs are still to do (`REMOTE=user@host scripts/bench`).
+Beamer and sendme tie here because the SSD is the limit for both (it was 78–86% busy). The differences show once the disk or the distance changes:
+
+**Far links.** iroh's default QUIC windows hold 1.25 MB per stream, sized for 100 Mbit/s at 100 ms, and a file goes over one stream, so throughput falls as the round trip grows. Beamer sizes them for 1 Gbit/s at up to ~500 ms. Measured with `crates/beamer-core/examples/rtt_bench.rs`: a 2 GB file through a local UDP proxy that delays every packet ([raw output](docs/images/rtt-bench.txt)). Beamer's figures are capped by the proxy, not by Beamer.
+
+| Round trip | iroh defaults (as in sendme) | Beamer |
+|---|---|---|
+| 20 ms | 360 Mbit/s | 371 Mbit/s |
+| 50 ms | 173 Mbit/s | **398 Mbit/s** |
+| 100 ms | 92 Mbit/s | **401 Mbit/s** |
+| 200 ms | 47 Mbit/s | **775 Mbit/s** |
+
+**In memory** (`/dev/shm`, 4 GB, 5 alternating rounds, median):
+
+| | Transfer | Hashing before the ticket, one file | Hashing, 16-file folder |
+|---|---|---|---|
+| **beamer** | **4.50 s** (7.6 Gbit/s) | 1.67 s | 0.27 s |
+| sendme 0.37.3 | 6.60 s (5.2 Gbit/s) | 1.50 s | 0.25 s |
+
+sendme still hashes a single large file about 10% faster; both use iroh-blobs, and the cause isn't found yet. The SSD numbers vary a lot between runs on the same machine, depending on the page cache. An earlier run measured Beamer at 3.20 Gbit/s, but the file had just been written, so Beamer (which runs first) read it from RAM. A run on a busy machine measured 1.70. Read the table as a ranking, not exact speeds. LAN and cross-network runs are still to do (`REMOTE=user@host scripts/bench`).
 
 ## Status
 

@@ -29,7 +29,7 @@ use iroh_blobs::{
     provider::events::{AbortReason, ConnectMode, EventMask, EventSender, ProviderMessage, RequestMode},
     store::{fs::FsStore, mem::MemStore},
 };
-use n0_future::StreamExt;
+use n0_future::{BufferedStreamExt, StreamExt};
 use tokio::sync::watch;
 
 use crate::manifest::{MANIFEST_NAME, MAX_TEXT_BYTES, Manifest, Skipped, gather, validate};
@@ -187,13 +187,20 @@ impl Sender {
 
     async fn publish(&self, files: Vec<(String, PathBuf)>, manifest: Manifest, keep_sharing: bool) -> Result<Share> {
         let mut collection = Collection::default();
-        for (name, path) in files {
-            let tag = self
-                .store
-                .blobs()
-                .add_path_with_opts(AddPathOptions { path, format: BlobFormat::Raw, mode: ImportMode::TryReference })
-                .await?;
-            collection.push(name, tag.hash);
+        // Hashing a file is single-threaded in iroh-blobs, so a folder hashes one file per core; in order,
+        // because the collection's order is the offer's.
+        let jobs = std::thread::available_parallelism().map_or(4, |n| n.get());
+        let store = &self.store;
+        let mut imports = n0_future::stream::iter(files)
+            .map(|(name, path)| async move {
+                let mode = ImportMode::TryReference;
+                let tag = store.blobs().add_path_with_opts(AddPathOptions { path, format: BlobFormat::Raw, mode }).await?;
+                anyhow::Ok((name, tag.hash))
+            })
+            .buffered_ordered(jobs);
+        while let Some(import) = imports.next().await {
+            let (name, hash) = import?;
+            collection.push(name, hash);
         }
         let manifest_tag = self.store.add_bytes(serde_json::to_vec(&manifest)?).await?;
         collection.push(MANIFEST_NAME.to_owned(), manifest_tag.hash);

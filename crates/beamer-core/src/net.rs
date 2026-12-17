@@ -7,7 +7,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 pub use iroh::RelayUrl;
 use iroh::{
     Endpoint, EndpointAddr, RelayMap, RelayMode, TransportAddr,
-    endpoint::{Builder, presets},
+    endpoint::{Builder, QuicTransportConfig, VarInt, presets},
 };
 use serde::{Deserialize, Serialize};
 
@@ -28,6 +28,20 @@ pub enum Mode {
 const TOR_TRANSPORT_ID: u64 = 0x544F52;
 /// The `tor` daemon's default control port.
 pub const TOR_CONTROL_PORT: u16 = 9051;
+
+/// Bytes in flight per connection, each way. iroh's default (1.25 MB a stream) is sized for 100 Mbit/s at
+/// 100 ms, and iroh-blobs sends each file on one stream, so it capped a far link at ~100 Mbit/s whatever
+/// its bandwidth. 64 MiB covers 1 Gbit/s at up to ~500 ms; it's also the most one peer can make us buffer.
+const WINDOW: u32 = 64 << 20;
+
+/// iroh's QUIC settings (which keep its hole punching working) with windows sized for fast, far links.
+pub fn transport_config() -> QuicTransportConfig {
+    QuicTransportConfig::builder()
+        .stream_receive_window(VarInt::from_u32(WINDOW))
+        .receive_window(VarInt::from_u32(WINDOW))
+        .send_window(WINDOW.into())
+        .build()
+}
 /// How long to wait for a relay before calling it unreachable.
 pub const RELAY_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -92,7 +106,7 @@ pub async fn bind_with(net: &Net, tweak: impl FnOnce(Builder) -> Builder) -> Res
     if net.mode == Mode::Anonymous {
         return bind_tor(net, tweak).await;
     }
-    let mut builder = Endpoint::builder(presets::N0);
+    let mut builder = Endpoint::builder(presets::N0).transport_config(transport_config());
     if let Some(url) = &net.relay {
         builder = builder.relay_mode(RelayMode::Custom(RelayMap::from(url.clone())));
     }
@@ -137,7 +151,8 @@ async fn bind_tor(net: &Net, tweak: impl FnOnce(Builder) -> Builder) -> Result<E
         .build(key.clone())
         .await
         .map_err(|e| anyhow!("{}\n({e})", tor_setup_help(port)))?;
-    let endpoint = tweak(Endpoint::builder(transport.preset()).secret_key(key)).bind().await?;
+    let endpoint =
+        tweak(Endpoint::builder(transport.preset()).secret_key(key).transport_config(transport_config())).bind().await?;
     // The transport owns the control connection, and the onion service lives as long as it does;
     // the endpoint doesn't keep it.
     // shortcut: kept for the process's life (one per Anonymous bind); tie it to the endpoint if rebinding gets frequent.
