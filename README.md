@@ -44,6 +44,28 @@ Chosen by the sender for each share. The receiver reads the mode from the ticket
 - **Your own relay** can replace the public n0 relays (`--relay https://…`, or in Settings).
 - A new key every run, and no telemetry, analytics or crash reporting.
 
+### Run your own relay
+
+On a server with a public IP and a DNS name pointing at it (TCP ports 80 and 443 open), write `/etc/iroh-relay/config.toml`:
+
+```toml
+[tls]
+hostname = "relay.example.org"
+cert_mode = "LetsEncrypt"
+cert_dir = "/var/lib/iroh-relay/certs"
+contact = "you@example.org"
+```
+
+Then start it, with the certificate fetched automatically:
+
+```sh
+docker run -d --restart unless-stopped --name iroh-relay -p 80:80 -p 443:443 \
+  -v /etc/iroh-relay:/etc/iroh-relay:ro -v iroh-relay-certs:/var/lib/iroh-relay/certs \
+  n0computer/iroh-relay:v1.7.0 -c /etc/iroh-relay/config.toml
+```
+
+`curl https://relay.example.org/healthz` should answer. Then send with `beamer send --mode private --relay https://relay.example.org …` (or set it in Settings). The receiver doesn't need the flag: the ticket names the relay. Use the same iroh version as Beamer (1.7). The relay only ever sees encrypted traffic.
+
 <p align="center">
   <img src="docs/images/sharing.png" alt="The sharing screen: mode, fingerprint, the ticket with copy buttons and a QR code of the beam:// link" width="900">
 </p>

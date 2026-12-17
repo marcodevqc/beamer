@@ -61,6 +61,24 @@ async fn a_private_ticket_is_refused_by_an_endpoint_that_could_go_direct() {
     assert!(err.to_string().contains("Turn off direct-only"), "{err}");
 }
 
+/// T23: the receiver needn't know the sender's own relay; the ticket names it.
+#[tokio::test]
+async fn a_receiver_on_another_relay_reaches_the_senders_own_relay() {
+    let (_m1, theirs, _s1) = iroh::test_utils::run_relay_server().await.unwrap();
+    let (_m2, ours, _s2) = iroh::test_utils::run_relay_server().await.unwrap();
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("a.txt"), b"hello").unwrap();
+    let dest = tmp.path().join("dest");
+    std::fs::create_dir(&dest).unwrap();
+    let sender = Sender::new(bind(Mode::Private, &theirs).await, &tmp.path().join("store")).await.unwrap();
+    let share = sender.share(&[tmp.path().join("a.txt")], false, &[]).await.unwrap();
+
+    let receiver = Receiver::new(bind(Mode::Private, &ours).await);
+    let offer = receiver.fetch_offer(share.ticket.clone()).await.unwrap();
+    receiver.accept(&offer, &dest, |_| {}).await.unwrap();
+    assert_eq!(std::fs::read(dest.join("a.txt")).unwrap(), b"hello");
+}
+
 #[tokio::test]
 async fn a_fast_ticket_reads_as_fast() {
     let (_map, relay, _server) = iroh::test_utils::run_relay_server().await.unwrap();
