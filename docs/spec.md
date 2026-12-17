@@ -54,7 +54,7 @@ Send files of any size (500 GB+) between two computers on different networks. En
 
 | Beamer must | Compared with | Proved by |
 |---|---|---|
-| Beat or match throughput on the same link (10 GB, LAN + cross-network) | croc, magic-wormhole, sendme (same iroh stack: our floor) | T09: loopback ✓ (3.20 vs 1.77 / 1.68 / 0.99 Gbit/s), LAN + cross-network pending |
+| Beat or match throughput on the same link (10 GB, LAN + cross-network) | croc, magic-wormhole, sendme (same iroh stack: our floor) | T09: loopback ✓ (2.30, matching sendme 2.30; wormhole 1.90, croc 1.11 Gbit/s), LAN + cross-network pending |
 | Show what the data path is, live, and refuse relay when asked | croc / wormhole route via relays when direct fails, without a guarantee switch | T07 ✓ (R6, R7) |
 | Resume after a crash without re-sending verified bytes (loses ≤ 0.5 s) | wormhole has no resume | T05 ✓ |
 | Peak disk = file size + ~0.5%, no copy on either side | anything that stages into a cache | T02 ✓ (ADR-0003) |

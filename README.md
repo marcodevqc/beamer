@@ -21,7 +21,7 @@ Beamer is a Rust core with two front ends: a **CLI** and a **desktop app** (Taur
 
 ## Why Beamer
 
-- **Fast.** On one machine it moved a 10 GB file at 3.20 Gbit/s, about the speed of the SSD ([benchmark](#benchmark)).
+- **Fast.** It moved 10 GB at 2.3 Gbit/s on one machine: level with sendme (same engine), ahead of magic-wormhole and twice as fast as croc ([benchmark](#benchmark)).
 - **Nothing is copied.** The sender reads files where they are. The receiver downloads into the destination's own disk and finishes with a move, so peak disk use is the file size plus about 1%.
 - **You see it before you take it.** The receiver gets the offer first: names, verified sizes, what was left out, and whether it fits. Nothing downloads until you accept.
 - **Hostile names are refused.** `../`, absolute paths, Windows device names (`CON`, `NUL`…), illegal characters and names that would collide on a case-insensitive disk are all rejected before anything touches the disk. Links in the destination can't lead files outside it.
@@ -119,16 +119,20 @@ For Anonymous mode, both computers run the `tor` daemon with a control port: `to
 
 ## Benchmark
 
-One machine (loopback), a 10 GB random file, SATA SSD (btrfs). `scripts/bench` reproduces it.
+<p align="center">
+  <img src="docs/images/benchmark.gif" alt="Animated race of a 10 GB transfer: beamer and sendme finish in about 35 s at 2.30 Gbit/s, magic-wormhole in 42.1 s, croc in 71.8 s" width="900">
+</p>
+
+One machine (loopback), a 10 GB random file, SATA SSD (btrfs). `scripts/bench` reproduces it, and `scripts/bench-gif.py` draws the animation from its output ([raw output](docs/images/benchmark.txt)).
 
 | Tool | Transfer | Gbit/s | Peak disk vs file |
 |---|---|---|---|
-| **beamer** | 25.0 s | **3.20** | +0.9% |
-| magic-wormhole 0.25.0 | 45.3 s | 1.77 | +0.4% |
-| sendme 0.37.3 | 47.7 s | 1.68 | +1.3% |
-| croc 10.7.0 | 81.2 s | 0.99 | +0.4% |
+| **beamer** | 34.9 s | **2.30** | +1.3% |
+| sendme 0.37.3 | 34.8 s | 2.30 | +2.0% |
+| magic-wormhole 0.25.0 | 42.1 s | 1.90 | +1.2% |
+| croc 10.7.0 | 71.8 s | 1.11 | +1.2% |
 
-Beamer ran at about the SSD's write speed, so here the disk was the limit, not the network. LAN and cross-network runs are still to do (`REMOTE=user@host scripts/bench`).
+Beamer and sendme tie because both move data with iroh-blobs. Beamer's additions (the offer, resume, privacy modes, safe receive) don't slow it down. The numbers vary a lot between runs on the same machine, depending on the page cache. An earlier run measured Beamer at 3.20 Gbit/s, but the file had just been written, so Beamer (which runs first) read it from RAM. A run on a busy machine measured 1.70. Read the table as a ranking, not exact speeds. LAN and cross-network runs are still to do (`REMOTE=user@host scripts/bench`).
 
 ## Status
 
