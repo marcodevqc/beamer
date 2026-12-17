@@ -148,6 +148,29 @@ async fn one_time_share_refuses_a_second_receiver() {
     sender.shutdown().await.unwrap();
 }
 
+/// T24: after the expiry new receivers are refused; one that already had the offer still finishes.
+#[tokio::test]
+async fn an_expired_share_refuses_new_receivers() {
+    let tmp = tempfile::tempdir().unwrap();
+    let file = tmp.path().join("a.bin");
+    std::fs::write(&file, pattern(70_000, 4)).unwrap();
+    let sender = Sender::new(endpoint().await, &tmp.path().join("store")).await.unwrap();
+    let share = sender.share(std::slice::from_ref(&file), true, &[]).await.unwrap();
+    share.set_expiry(Some(std::time::Duration::from_millis(500)));
+
+    let early = Receiver::new(endpoint().await);
+    let offer = early.fetch_offer(share.ticket.clone()).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_millis(700)).await;
+    let late = Receiver::new(endpoint().await);
+    assert!(late.fetch_offer(share.ticket.clone()).await.is_err(), "expired: a new receiver is refused");
+    let dest = tempfile::tempdir().unwrap();
+    early.accept(&offer, dest.path(), |_| {}).await.expect("a receiver let in before the expiry finishes");
+
+    share.set_expiry(None);
+    assert!(late.fetch_offer(share.ticket.clone()).await.is_ok(), "clearing the expiry reopens it");
+    sender.shutdown().await.unwrap();
+}
+
 /// R6/R7: direct-only passes on a direct path; a receiver that can only use the relay
 /// gets data in default mode (badge says relay) and none in direct-only mode.
 #[tokio::test]

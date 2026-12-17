@@ -1,9 +1,25 @@
 import { useEffect, useId, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { Check, Copy, Link2 } from "lucide-react";
-import { MODE_LABEL, setKeepSharing, startShare, stopShare, type Activity, type Mode, type NetSettings, type ShareInfo, type What } from "../../lib/engine";
+import { MODE_LABEL, setExpiry, setKeepSharing, startShare, stopShare, type Activity, type Mode, type NetSettings, type ShareInfo, type What } from "../../lib/engine";
 
 const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
+
+const HOUR = 3600;
+const EXPIRY: { secs: number | null; name: string }[] = [
+  { secs: null, name: "No limit" },
+  { secs: HOUR, name: "1 hour" },
+  { secs: 24 * HOUR, name: "1 day" },
+  { secs: 7 * 24 * HOUR, name: "1 week" },
+];
+
+/** Whole minutes, rounded up so it never reads 0 while still open. */
+function timeLeft(ms: number) {
+  const min = Math.ceil(ms / 60_000);
+  const [d, h, m] = [Math.floor(min / 1440), Math.floor((min % 1440) / 60), min % 60];
+  const parts = d ? [[d, "d"], [h, "h"]] : h ? [[h, "h"], [m, "min"]] : [[m, "min"]];
+  return parts.filter(([n]) => n).map(([n, u]) => `${n} ${u}`).join(" ");
+}
 
 type Props = { what: What; mode: Mode; net: NetSettings; keepByDefault: boolean; onClose: () => void };
 
@@ -15,7 +31,16 @@ export function SharingScreen({ what, mode, net, keepByDefault, onClose }: Props
   // shortcut: "Delivered" assumes one-time; a receiver that finishes after keep-sharing is switched off reads the same.
   const [copied, setCopied] = useState<"ticket" | "link" | "failed" | null>(null);
   const [stopping, setStopping] = useState(false);
+  const [expiry, setExpiryChoice] = useState<{ secs: number | null; at: number | null }>({ secs: null, at: null });
+  const [now, setNow] = useState(() => Date.now());
   const id = useId();
+
+  // Ticks the time left; only while an expiry is set.
+  useEffect(() => {
+    if (expiry.at === null) return;
+    const t = setInterval(() => setNow(Date.now()), 15_000);
+    return () => clearInterval(t);
+  }, [expiry.at]);
 
   // One share per mount; leaving the screen stops it.
   useEffect(() => {
@@ -35,6 +60,7 @@ export function SharingScreen({ what, mode, net, keepByDefault, onClose }: Props
   const link = info ? `beam://${info.ticket}` : "";
   const finished = activity.done > 0;
   const closed = finished && !keep;
+  const expired = expiry.at !== null && now >= expiry.at;
   const paths = what.kind === "files" ? what.paths : [];
   const label = what.kind === "text" ? "a text message" : paths.length === 1 ? baseName(paths[0]) : `${paths.length} items`;
 
@@ -49,6 +75,8 @@ export function SharingScreen({ what, mode, net, keepByDefault, onClose }: Props
         }
       : closed
         ? { title: "Delivered", line: `The receiver has ${what.kind === "text" ? "the message" : "every file"}. This ticket no longer works.` }
+        : expired
+          ? { title: "Expired", line: "No new receivers. Anyone already downloading can finish." }
         : finished
           ? { title: `${activity.done} ${activity.done === 1 ? "receiver" : "receivers"} finished`, line: "Still sharing: anyone with the ticket can download." }
           : activity.connected
@@ -64,6 +92,14 @@ export function SharingScreen({ what, mode, net, keepByDefault, onClose }: Props
     } catch {
       setCopied("failed");
     }
+  };
+
+  const chooseExpiry = (secs: number | null) => {
+    const before = expiry;
+    const t = Date.now();
+    setNow(t);
+    setExpiryChoice({ secs, at: secs === null ? null : t + secs * 1000 });
+    setExpiry(secs).catch(() => setExpiryChoice(before));
   };
 
   const toggleKeep = (on: boolean) => {
@@ -112,7 +148,7 @@ export function SharingScreen({ what, mode, net, keepByDefault, onClose }: Props
               </div>
             </dl>
             <p className="helper">The receiver sees the same fingerprint. Compare it with them by voice or chat before they accept.</p>
-            {!closed && <div className="field">
+            {!closed && !expired && <div className="field">
               <span className="field-label" id={`${id}-ticket`}>Ticket</span>
               <output className="ticket-text" aria-labelledby={`${id}-ticket`}>{info.ticket}</output>
               <div className="flex flex-wrap gap-3">
@@ -138,6 +174,21 @@ export function SharingScreen({ what, mode, net, keepByDefault, onClose }: Props
               </span>
             </label>
 
+            <fieldset className="modes expiry" aria-describedby={`${id}-expiry`}>
+              <legend className="field-label">Let in new receivers for</legend>
+              <div className="modes-row">
+                {EXPIRY.map((e) => (
+                  <label key={e.name} className="mode-option">
+                    <input type="radio" name={`${id}-exp`} checked={expiry.secs === e.secs} onChange={() => chooseExpiry(e.secs)} />
+                    <span>{e.name}</span>
+                  </label>
+                ))}
+              </div>
+              <p id={`${id}-expiry`} className="helper">
+                {expiry.at === null ? "Until you stop sharing." : expired ? "Expired." : `${timeLeft(expiry.at - now)} left.`}
+              </p>
+            </fieldset>
+
             {info.skipped.length > 0 && (
               <details className="skipped">
                 <summary>{info.skipped.length} {info.skipped.length === 1 ? "item" : "items"} left out</summary>
@@ -154,7 +205,7 @@ export function SharingScreen({ what, mode, net, keepByDefault, onClose }: Props
       </section>
 
       <section className="panel qr-panel" aria-label="Ticket as a QR code">
-        <div className="qr" data-dim={closed || undefined}>
+        <div className="qr" data-dim={closed || expired || undefined}>
           {info ? (
             <QRCodeSVG value={link} size={240} level="L" marginSize={0} bgColor="transparent" fgColor="currentColor" title="QR code of the beam:// link" />
           ) : (

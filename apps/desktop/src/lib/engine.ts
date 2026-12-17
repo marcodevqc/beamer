@@ -70,6 +70,8 @@ export async function startShare(
 }
 
 export const setKeepSharing = (on: boolean) => (inApp() ? invoke<void>("set_keep_sharing", { on }) : Promise.resolve());
+/** T24: no new receivers after `secs`; null never expires. */
+export const setExpiry = (secs: number | null) => (inApp() ? invoke<void>("set_expiry", { secs }) : Promise.resolve());
 export const stopShare = () => (inApp() ? invoke<void>("stop_share") : Promise.resolve());
 
 export interface OfferFile { name: string; size: number }

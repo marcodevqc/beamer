@@ -8,7 +8,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
 use iroh::{
@@ -66,6 +66,10 @@ type Shares = Arc<Mutex<HashMap<Hash, OpenShare>>>;
 #[derive(Debug)]
 struct OpenShare {
     keep_sharing: bool,
+    /// After this, only receivers already let in are served (T24).
+    expires: Option<Instant>,
+    /// Receivers let in so far, so one that had the offer before the expiry can still download it.
+    admitted: HashSet<EndpointId>,
     /// Receivers that reported done.
     done: watch::Sender<u64>,
     /// Open connections that asked for this share; true while any is open.
@@ -74,8 +78,9 @@ struct OpenShare {
 }
 
 impl OpenShare {
-    fn serving(&self) -> bool {
-        self.keep_sharing || *self.done.borrow() == 0
+    fn serving(&self, peer: Option<EndpointId>) -> bool {
+        let fresh = self.expires.is_none_or(|t| Instant::now() < t) || peer.is_some_and(|p| self.admitted.contains(&p));
+        fresh && (self.keep_sharing || *self.done.borrow() == 0)
     }
 }
 
@@ -114,6 +119,13 @@ impl Share {
             share.keep_sharing = on;
         }
     }
+
+    /// Stops letting in new receivers `after` from now; `None` never expires. Can change while sharing.
+    pub fn set_expiry(&self, after: Option<Duration>) {
+        if let Some(share) = self.shares.lock().unwrap().get_mut(&self.ticket.hash()) {
+            share.expires = after.map(|d| Instant::now() + d);
+        }
+    }
 }
 
 impl Drop for Share {
@@ -137,15 +149,24 @@ impl Sender {
         let (events, mut requests) = EventSender::channel(32, mask);
         let gate = shares.clone();
         tokio::spawn(async move {
+            // Who is on each open connection: a receiver reads the offer and downloads on separate connections.
+            let mut peers = HashMap::new();
             while let Some(msg) = requests.recv().await {
                 match msg {
+                    ProviderMessage::ClientConnectedNotify(msg) => {
+                        if let Some(id) = msg.inner.endpoint_id {
+                            peers.insert(msg.inner.connection_id, id);
+                        }
+                    }
                     ProviderMessage::GetRequestReceived(msg) => {
+                        let peer = peers.get(&msg.inner.connection_id).copied();
                         let open = gate
                             .lock()
                             .unwrap()
                             .get_mut(&msg.inner.request.hash)
-                            .filter(|s| s.serving())
+                            .filter(|s| s.serving(peer))
                             .map(|s| {
+                                s.admitted.extend(peer);
                                 s.conns.insert(msg.inner.connection_id);
                                 s.connected.send_if_modified(|c| !std::mem::replace(c, true));
                             })
@@ -153,6 +174,7 @@ impl Sender {
                         msg.tx.send(if open { Ok(()) } else { Err(AbortReason::Permission) }).await.ok();
                     }
                     ProviderMessage::ConnectionClosed(msg) => {
+                        peers.remove(&msg.inner.connection_id);
                         for s in gate.lock().unwrap().values_mut() {
                             if s.conns.remove(&msg.inner.connection_id) && s.conns.is_empty() {
                                 s.connected.send_replace(false);
@@ -211,7 +233,7 @@ impl Sender {
         self.shares
             .lock()
             .unwrap()
-            .insert(root.hash(), OpenShare { keep_sharing, done: done_tx, connected: connected_tx, conns: HashSet::new() });
+            .insert(root.hash(), OpenShare { keep_sharing, expires: None, admitted: HashSet::new(), done: done_tx, connected: connected_tx, conns: HashSet::new() });
         Ok(Share { ticket, skipped: manifest.skipped, done, connected, shares: self.shares.clone(), _root: root })
     }
 

@@ -102,7 +102,7 @@ The ticket is shortened above. `send` prints only the ticket on stdout and every
 
 | Command | |
 |---|---|
-| `beamer send <paths…>` | Share files and folders. One-time by default; `--keep-sharing` serves until you stop it. |
+| `beamer send <paths…>` | Share files and folders. One-time by default; `--keep-sharing` serves until you stop it; `--expire 2h` lets nobody new in after two hours. |
 | `beamer send --text "hi"` / `--text -` | Send a message (up to 1 MB). The receiver reads it with the offer and nothing is written to disk. |
 | `--mode fast\|private\|anonymous` | Pick the privacy mode. |
 | `--exclude .git,node_modules,'*.tmp'` | Leave out names (case-insensitive; `*.x` matches by ending). |

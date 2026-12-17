@@ -35,6 +35,9 @@ enum Command {
         /// Keep serving after the first receiver finishes (default: one-time ticket).
         #[arg(long)]
         keep_sharing: bool,
+        /// Stop letting in new receivers after this long, e.g. 30m, 2h, 1d (a download already started finishes).
+        #[arg(long, value_parser = parse_duration)]
+        expire: Option<Duration>,
         /// fast: direct, relay fallback. private: always through the relay, your IP stays out of the
         /// ticket. anonymous: through Tor on both sides (slow; needs the tor daemon).
         #[arg(long, default_value = "fast", value_parser = parse_mode)]
@@ -84,6 +87,20 @@ impl NetArgs {
     }
 }
 
+fn parse_duration(s: &str) -> Result<Duration, String> {
+    let unit = match s.chars().last() {
+        Some('s') => 1,
+        Some('m') => 60,
+        Some('h') => 3600,
+        Some('d') => 86_400,
+        _ => return Err("expected a number then s, m, h or d, e.g. 30m".into()),
+    };
+    match s[..s.len() - 1].parse::<u64>() {
+        Ok(n) if n > 0 => n.checked_mul(unit).map(Duration::from_secs).ok_or_else(|| "too long".into()),
+        _ => Err("expected a number then s, m, h or d, e.g. 30m".into()),
+    }
+}
+
 fn parse_mode(s: &str) -> Result<Mode, String> {
     match s {
         "fast" => Ok(Mode::Fast),
@@ -105,8 +122,8 @@ fn describe(mode: Mode) -> &'static str {
 #[tokio::main]
 async fn main() {
     let result = match Cli::parse().command {
-        Command::Send { paths, text, exclude, qr, keep_sharing, mode, net } => {
-            send(What { paths, text, exclude }, keep_sharing, qr, &net.net(mode)).await
+        Command::Send { paths, text, exclude, qr, keep_sharing, expire, mode, net } => {
+            send(What { paths, text, exclude }, keep_sharing, expire, qr, &net.net(mode)).await
         }
         Command::Completions { shell } => {
             let mut script = Vec::new();
@@ -149,7 +166,7 @@ struct What {
     exclude: Vec<String>,
 }
 
-async fn send(what: What, keep_sharing: bool, qr: bool, net: &Net) -> Result<()> {
+async fn send(what: What, keep_sharing: bool, expire: Option<Duration>, qr: bool, net: &Net) -> Result<()> {
     let text = match what.text.as_deref() {
         Some("-") => {
             let mut s = String::new();
@@ -164,13 +181,13 @@ async fn send(what: What, keep_sharing: bool, qr: bool, net: &Net) -> Result<()>
         eprintln!("Preparing {} item(s)… (hashing; large files take a while)", what.paths.len());
     }
     let sender = Sender::new(net::bind(net).await?, &store_dir).await?;
-    let result = serve(&sender, &what, text, keep_sharing, qr).await;
+    let result = serve(&sender, &what, text, keep_sharing, expire, qr).await;
     sender.shutdown().await.ok();
     std::fs::remove_dir_all(&store_dir).ok();
     result
 }
 
-async fn serve(sender: &Sender, what: &What, text: Option<String>, keep_sharing: bool, qr: bool) -> Result<()> {
+async fn serve(sender: &Sender, what: &What, text: Option<String>, keep_sharing: bool, expire: Option<Duration>, qr: bool) -> Result<()> {
     let share = match text {
         Some(text) => sender.share_text(text, keep_sharing).await?,
         None => sender.share(&what.paths, keep_sharing, &what.exclude).await?,
@@ -188,9 +205,30 @@ async fn serve(sender: &Sender, what: &What, text: Option<String>, keep_sharing:
         "{}",
         if keep_sharing { "Sharing until Ctrl-C." } else { "One-time ticket: stops after the first receiver finishes. Ctrl-C to cancel." }
     );
+    share.set_expiry(expire);
+    if let Some(after) = expire {
+        eprintln!("Expires in {}: no new receivers after that.", fmt_duration(after));
+    }
+    // Never, without an expiry; a far-future instant keeps the select below simple.
+    let expired = tokio::time::sleep(expire.unwrap_or(Duration::from_secs(100 * 365 * 86_400)));
+    tokio::pin!(expired);
     let mut done = share.receivers_done();
+    let mut connected = share.receiver_connected();
     loop {
         tokio::select! {
+            () = &mut expired => {
+                eprintln!("Expired: no new receivers.");
+                // A receiver already downloading may finish; then stop.
+                if *connected.borrow() {
+                    // shortcut: a receiver that quit without closing counts until the 30 s idle timeout; fine for a CLI.
+                    eprintln!("Waiting for the connected receiver to finish… (Ctrl-C to stop now)");
+                }
+                tokio::select! {
+                    r = connected.wait_for(|c| !c) => { r?; }
+                    _ = tokio::signal::ctrl_c() => {}
+                }
+                return Ok(());
+            }
             _ = tokio::signal::ctrl_c() => {
                 eprintln!("\nStopped sharing.");
                 return Ok(());
@@ -217,7 +255,7 @@ async fn receive(ticket: &str, dest: &Path, yes: bool, direct_only: bool, on_cla
     let offer = receiver
         .fetch_offer(ticket)
         .await
-        .context("couldn't get the offer: the sender may have stopped sharing, or this one-time ticket was already used")?;
+        .context("couldn't get the offer: the sender may have stopped sharing, the share expired, or this one-time ticket was already used")?;
     print_offer(&offer);
     if offer.text.is_some() {
         let text = receiver.take_text(&offer).await?;
@@ -389,6 +427,13 @@ impl Bar {
     }
 }
 
+/// `parse_duration` backwards: the largest unit that divides it evenly.
+fn fmt_duration(d: Duration) -> String {
+    let secs = d.as_secs();
+    let (n, unit) = [(86_400, "d"), (3600, "h"), (60, "m")].into_iter().find(|(u, _)| secs.is_multiple_of(*u)).unwrap_or((1, "s"));
+    format!("{}{unit}", secs / n)
+}
+
 fn human(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut value = bytes as f64;
@@ -402,7 +447,18 @@ fn human(bytes: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{human, printable, qr_code};
+    use super::{Duration, fmt_duration, human, parse_duration, printable, qr_code};
+
+    #[test]
+    fn expiry_durations() {
+        assert_eq!(parse_duration("30m"), Ok(Duration::from_secs(1800)));
+        assert_eq!(parse_duration("1d"), Ok(Duration::from_secs(86_400)));
+        for bad in ["", "m", "0h", "-1h", "2w", "1.5h", "99999999999999999d"] {
+            assert!(parse_duration(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(fmt_duration(Duration::from_secs(7200)), "2h");
+        assert_eq!(fmt_duration(Duration::from_secs(90)), "90s");
+    }
 
     #[test]
     fn printable_escapes_terminal_controls() {

@@ -174,6 +174,15 @@ async fn set_keep_sharing(engine: State<'_, Mutex<Engine>>, on: bool) -> Result<
     Ok(())
 }
 
+/// T24: no new receivers after `secs` from now; `None` clears it.
+#[tauri::command]
+async fn set_expiry(engine: State<'_, Mutex<Engine>>, secs: Option<u64>) -> Result<(), String> {
+    if let Some(share) = &engine.lock().await.share {
+        share.set_expiry(secs.map(std::time::Duration::from_secs));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 async fn stop_share(engine: State<'_, Mutex<Engine>>) -> Result<(), String> {
     engine.lock().await.share = None;
@@ -306,7 +315,7 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(Engine::default()))
-        .invoke_handler(tauri::generate_handler![start_share, set_keep_sharing, stop_share, fetch_offer, free_space, existing_files, accept_offer, take_text, cancel_receive, leave_receive])
+        .invoke_handler(tauri::generate_handler![start_share, set_keep_sharing, set_expiry, stop_share, fetch_offer, free_space, existing_files, accept_offer, take_text, cancel_receive, leave_receive])
         .build(tauri::generate_context!())
         .expect("error while building Beamer")
         .run(|app, event| {
