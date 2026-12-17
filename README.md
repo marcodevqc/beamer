@@ -132,7 +132,7 @@ One machine (loopback), a 10 GB random file, SATA SSD (btrfs). `scripts/bench` r
 | magic-wormhole 0.25.0 | 42.1 s | 1.90 | +1.2% |
 | croc 10.7.0 | 71.8 s | 1.11 | +1.2% |
 
-Beamer and sendme tie because both move data with iroh-blobs. Beamer's additions (the offer, resume, privacy modes, safe receive) don't slow it down. The numbers vary a lot between runs on the same machine, depending on the page cache. An earlier run measured Beamer at 3.20 Gbit/s, but the file had just been written, so Beamer (which runs first) read it from RAM. A run on a busy machine measured 1.70. Read the table as a ranking, not exact speeds. LAN and cross-network runs are still to do (`REMOTE=user@host scripts/bench`).
+Beamer and sendme tie here because the SSD is the limit for both: they move data with the same engine, iroh-blobs. With the disk out of the way (a 4 GB file sent and received in RAM, `/dev/shm`, three alternating rounds), Beamer was faster in every round: 5.6–5.8 Gbit/s against sendme's 4.3–4.6 once warm. The numbers vary a lot between runs on the same machine, depending on the page cache. An earlier run measured Beamer at 3.20 Gbit/s, but the file had just been written, so Beamer (which runs first) read it from RAM. A run on a busy machine measured 1.70. Read the table as a ranking, not exact speeds. LAN and cross-network runs are still to do (`REMOTE=user@host scripts/bench`).
 
 ## Status
 
