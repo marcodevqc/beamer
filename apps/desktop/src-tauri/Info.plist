@@ -2,6 +2,9 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- T26: macOS 15+ asks before an app uses the local network (mDNS in Fast mode). -->
+	<key>NSLocalNetworkUsageDescription</key>
+	<string>Beamer looks for the other computer on your local network, so Fast transfers there go direct.</string>
 	<!-- T29: Beamer in "Open With" for any file or folder, never the default app for one. -->
 	<key>CFBundleDocumentTypes</key>
 	<array>
