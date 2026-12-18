@@ -62,7 +62,7 @@ export default function App() {
       </header>
 
       {sharing ? (
-        <SharingScreen {...sharing} net={settings} keepByDefault={settings.keepSharing} onClose={() => setSharing(null)} />
+        <SharingScreen {...sharing} net={settings} keepByDefault={settings.keepSharing} stripMetadata={settings.stripMetadata} onClose={() => setSharing(null)} />
       ) : receiving ? (
         <ReceiveFlow ticket={receiving} directOnly={settings.directOnly} net={settings} onClose={() => setReceiving(null)} />
       ) : showSettings ? (

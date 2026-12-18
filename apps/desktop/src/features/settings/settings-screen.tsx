@@ -59,6 +59,21 @@ export function SettingsScreen({ settings, onChange, onClose }: Props) {
           </span>
         </label>
 
+        <label className="switch">
+          <input
+            type="checkbox"
+            role="switch"
+            checked={settings.stripMetadata}
+            onChange={(e) => onChange({ ...settings, stripMetadata: e.target.checked })}
+          />
+          <span>
+            Remove photo metadata
+            <span className="helper block">
+              JPEG, PNG and WebP photos are sent without location, camera, dates and comments. The image itself is unchanged, and so is the file on this computer.
+            </span>
+          </span>
+        </label>
+
         <div className="field field--setting">
           <label htmlFor={`${id}-relay`}>Your own relay</label>
           <input

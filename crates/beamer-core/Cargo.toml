@@ -24,6 +24,11 @@ n0-future = "0.3"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tokio = { version = "1.54.2", features = ["sync", "time", "rt", "macros"] }
+iroh-mdns-address-lookup = "0.6.1"
+img-parts = "0.4.2"
+
+# BBRv3 congestion control (T25): the QUIC crate iroh already uses, pinned to its version.
+noq-proto = "=1.7.0"
 
 [dev-dependencies]
 # In-process relay with a self-signed cert, for the Private and own-relay tests (T16, T17).

@@ -61,12 +61,14 @@ export async function startShare(
   keepSharing: boolean,
   mode: Mode,
   settings: NetSettings,
+  stripMetadata: boolean,
   onActivity: (a: Activity) => void,
 ): Promise<ShareInfo> {
   if (!inApp()) return sampleShare(mode, onActivity);
   const channel = new Channel<Activity>();
   channel.onmessage = onActivity;
-  return invoke<ShareInfo>("start_share", { what, keepSharing, mode, settings, onActivity: channel });
+  const sent = what.kind === "files" ? { ...what, stripMetadata } : what;
+  return invoke<ShareInfo>("start_share", { what: sent, keepSharing, mode, settings, onActivity: channel });
 }
 
 export const setKeepSharing = (on: boolean) => (inApp() ? invoke<void>("set_keep_sharing", { on }) : Promise.resolve());

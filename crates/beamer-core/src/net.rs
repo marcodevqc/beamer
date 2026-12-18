@@ -1,13 +1,13 @@
 //! Privacy modes and relays (spec R15, R18, ADR-0005): how an endpoint is bound, and what a ticket's
 //! addresses say about the share.
 
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, anyhow, ensure};
 pub use iroh::RelayUrl;
 use iroh::{
     Endpoint, EndpointAddr, RelayMap, RelayMode, TransportAddr,
-    endpoint::{Builder, QuicTransportConfig, VarInt, presets},
+    endpoint::{Builder, QuicTransportConfig, QuicTransportConfigBuilder, VarInt, presets},
 };
 use serde::{Deserialize, Serialize};
 
@@ -34,13 +34,19 @@ pub const TOR_CONTROL_PORT: u16 = 9051;
 /// its bandwidth. 64 MiB covers 1 Gbit/s at up to ~500 ms; it's also the most one peer can make us buffer.
 const WINDOW: u32 = 64 << 20;
 
-/// iroh's QUIC settings (which keep its hole punching working) with windows sized for fast, far links.
+/// iroh's QUIC settings (which keep its hole punching working) with windows sized for fast, far links,
+/// and BBRv3 congestion control: Cubic (the default) reads every lost packet as congestion, so 1% loss at
+/// 50 ms held it to 3 Mbit/s; BBRv3 moved 374 (rtt_bench, T25).
 pub fn transport_config() -> QuicTransportConfig {
+    transport_builder().congestion_controller_factory(Arc::new(noq_proto::congestion::Bbr3Config::default())).build()
+}
+
+/// `transport_config` before the congestion controller and `build`, for comparisons in rtt_bench.
+pub fn transport_builder() -> QuicTransportConfigBuilder {
     QuicTransportConfig::builder()
         .stream_receive_window(VarInt::from_u32(WINDOW))
         .receive_window(VarInt::from_u32(WINDOW))
         .send_window(WINDOW.into())
-        .build()
 }
 /// How long to wait for a relay before calling it unreachable.
 pub const RELAY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -110,8 +116,12 @@ pub async fn bind_with(net: &Net, tweak: impl FnOnce(Builder) -> Builder) -> Res
     if let Some(url) = &net.relay {
         builder = builder.relay_mode(RelayMode::Custom(RelayMap::from(url.clone())));
     }
-    if net.mode == Mode::Private {
-        builder = builder.clear_ip_transports();
+    match net.mode {
+        Mode::Private => builder = builder.clear_ip_transports(),
+        // Finds the other computer on the LAN even when the ticket's addresses are stale (T26). Announces this
+        // endpoint's id and addresses to the LAN, which a Fast ticket already gives away; never in Private.
+        Mode::Fast => builder = builder.address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder().service_name("beamer")),
+        Mode::Anonymous => unreachable!("bound by bind_tor above"),
     }
     let endpoint = tweak(builder).bind().await?;
     // A Private ticket's only address is the relay, so it must be there before any ticket is made;

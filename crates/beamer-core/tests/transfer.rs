@@ -433,3 +433,33 @@ async fn in_place_files_links_out_and_files_in_the_way() {
     assert!(err.to_string().contains("needs a folder"), "{err}");
     assert!(!blocked.join(PARTIAL_DIR).exists(), "refused before anything was downloaded");
 }
+
+/// T27: with stripping on, a photo arrives without its metadata and with the same image data; other
+/// files and the sender's original are untouched.
+#[tokio::test]
+async fn stripped_photo_arrives_without_metadata() {
+    use img_parts::{Bytes, ImageEXIF, jpeg::Jpeg};
+    let tmp = tempfile::tempdir().unwrap();
+    let dest = tmp.path().join("dest");
+    std::fs::create_dir(&dest).unwrap();
+    let clean = Bytes::from_static(include_bytes!("fixtures/photo.jpg"));
+    let mut jpeg = Jpeg::from_bytes(clean.clone()).unwrap();
+    jpeg.set_exif(Some(Bytes::from_static(b"II*\0\x08\0\0\0\0\0\0\0\0\0GPS 45.50N 73.56W")));
+    let tagged = jpeg.encoder().bytes();
+    // Named .bin: photos are found by content, not name.
+    std::fs::write(tmp.path().join("holiday.bin"), &tagged).unwrap();
+    std::fs::write(tmp.path().join("notes.txt"), b"GPS 45.50N 73.56W").unwrap();
+
+    let sender = Sender::new(endpoint().await, &tmp.path().join("store")).await.unwrap();
+    sender.set_strip_metadata(true);
+    let share = sender.share(&[tmp.path().join("holiday.bin"), tmp.path().join("notes.txt")], false, &[]).await.unwrap();
+    let receiver = Receiver::new(endpoint().await);
+    let offer = receiver.fetch_offer(share.ticket.clone()).await.unwrap();
+    receiver.accept(&offer, &dest, |_| {}).await.unwrap();
+
+    let got = std::fs::read(dest.join("holiday.bin")).unwrap();
+    assert!(!got.windows(6).any(|w| w == b"45.50N"), "the location arrived");
+    assert_eq!(Jpeg::from_bytes(got.into()).unwrap().segments(), Jpeg::from_bytes(clean).unwrap().segments());
+    assert_eq!(std::fs::read(dest.join("notes.txt")).unwrap(), b"GPS 45.50N 73.56W", "not a photo: sent as is");
+    assert_eq!(std::fs::read(tmp.path().join("holiday.bin")).unwrap(), tagged, "the original was changed");
+}

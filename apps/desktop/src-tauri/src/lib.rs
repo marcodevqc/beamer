@@ -100,7 +100,13 @@ impl NetSettings {
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 enum What {
-    Files { paths: Vec<PathBuf>, exclude: Vec<String> },
+    Files {
+        paths: Vec<PathBuf>,
+        exclude: Vec<String>,
+        /// T27: send photos without their metadata.
+        #[serde(default, rename = "stripMetadata")]
+        strip_metadata: bool,
+    },
     Text { text: String },
 }
 
@@ -134,7 +140,10 @@ async fn start_share(
     }
     let sender = &engine.sender.as_ref().expect("bound above").1;
     let share = match what {
-        What::Files { paths, exclude } => sender.share(&paths, keep_sharing, &exclude).await,
+        What::Files { paths, exclude, strip_metadata } => {
+            sender.set_strip_metadata(strip_metadata);
+            sender.share(&paths, keep_sharing, &exclude).await
+        }
         What::Text { text } => sender.share_text(text, keep_sharing).await,
     }
     .map_err(err)?;

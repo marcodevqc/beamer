@@ -21,9 +21,9 @@ function timeLeft(ms: number) {
   return parts.filter(([n]) => n).map(([n, u]) => `${n} ${u}`).join(" ");
 }
 
-type Props = { what: What; mode: Mode; net: NetSettings; keepByDefault: boolean; onClose: () => void };
+type Props = { what: What; mode: Mode; net: NetSettings; keepByDefault: boolean; stripMetadata: boolean; onClose: () => void };
 
-export function SharingScreen({ what, mode, net, keepByDefault, onClose }: Props) {
+export function SharingScreen({ what, mode, net, keepByDefault, stripMetadata, onClose }: Props) {
   const [info, setInfo] = useState<ShareInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [activity, setActivity] = useState<Activity>({ connected: false, done: 0 });
@@ -46,7 +46,7 @@ export function SharingScreen({ what, mode, net, keepByDefault, onClose }: Props
   useEffect(() => {
     let live = true;
     // Initial value only; the switch changes it on the live share afterwards.
-    startShare(what, keepByDefault, mode, { relay: net.relay, torPort: net.torPort }, (a) => live && setActivity(a)).then(
+    startShare(what, keepByDefault, mode, { relay: net.relay, torPort: net.torPort }, stripMetadata, (a) => live && setActivity(a)).then(
       (i) => live && setInfo(i),
       (e) => live && setError(String(e)),
     );

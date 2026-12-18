@@ -38,6 +38,10 @@ enum Command {
         /// Stop letting in new receivers after this long, e.g. 30m, 2h, 1d (a download already started finishes).
         #[arg(long, value_parser = parse_duration)]
         expire: Option<Duration>,
+        /// Send JPEG/PNG/WebP photos without their metadata (location, camera, dates); the image data
+        /// and the file on this computer are unchanged.
+        #[arg(long)]
+        strip_metadata: bool,
         /// fast: direct, relay fallback. private: always through the relay, your IP stays out of the
         /// ticket. anonymous: through Tor on both sides (slow; needs the tor daemon).
         #[arg(long, default_value = "fast", value_parser = parse_mode)]
@@ -122,8 +126,8 @@ fn describe(mode: Mode) -> &'static str {
 #[tokio::main]
 async fn main() {
     let result = match Cli::parse().command {
-        Command::Send { paths, text, exclude, qr, keep_sharing, expire, mode, net } => {
-            send(What { paths, text, exclude }, keep_sharing, expire, qr, &net.net(mode)).await
+        Command::Send { paths, text, exclude, qr, keep_sharing, expire, strip_metadata, mode, net } => {
+            send(What { paths, text, exclude, strip_metadata }, keep_sharing, expire, qr, &net.net(mode)).await
         }
         Command::Completions { shell } => {
             let mut script = Vec::new();
@@ -164,6 +168,7 @@ struct What {
     paths: Vec<PathBuf>,
     text: Option<String>,
     exclude: Vec<String>,
+    strip_metadata: bool,
 }
 
 async fn send(what: What, keep_sharing: bool, expire: Option<Duration>, qr: bool, net: &Net) -> Result<()> {
@@ -181,6 +186,7 @@ async fn send(what: What, keep_sharing: bool, expire: Option<Duration>, qr: bool
         eprintln!("Preparing {} item(s)… (hashing; large files take a while)", what.paths.len());
     }
     let sender = Sender::new(net::bind(net).await?, &store_dir).await?;
+    sender.set_strip_metadata(what.strip_metadata);
     let result = serve(&sender, &what, text, keep_sharing, expire, qr).await;
     sender.shutdown().await.ok();
     std::fs::remove_dir_all(&store_dir).ok();

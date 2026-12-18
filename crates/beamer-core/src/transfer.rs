@@ -7,7 +7,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, ensure};
@@ -88,6 +91,7 @@ pub struct Sender {
     store: FsStore,
     router: Router,
     shares: Shares,
+    strip_metadata: AtomicBool,
 }
 
 /// A live share. Dropping it stops serving it.
@@ -137,7 +141,11 @@ impl Drop for Share {
 impl Sender {
     /// `store_dir` holds the sender's index (outboards only, files are referenced in place).
     pub async fn new(endpoint: Endpoint, store_dir: &Path) -> Result<Self> {
-        let store = FsStore::load(store_dir).await?;
+        // iroh-blobs copies files under 16 KB into its database; referencing them in place keeps "never copied"
+        // true and makes a folder of 10,000 small files ready 2.4x sooner (T25).
+        let mut options = iroh_blobs::store::fs::options::Options::new(store_dir);
+        options.inline.max_data_inlined = 0;
+        let store = FsStore::load_with_opts(store_dir.join("blobs.db"), options).await?;
         let shares = Shares::default();
         // Every get request is checked: only open shares' roots, never a bare blob from the store.
         let mask = EventMask {
@@ -189,7 +197,13 @@ impl Sender {
             .accept(iroh_blobs::ALPN, BlobsProtocol::new(&store, Some(events)))
             .accept(DONE_ALPN, DoneProtocol(shares.clone()))
             .spawn();
-        Ok(Self { store, router, shares })
+        Ok(Self { store, router, shares, strip_metadata: AtomicBool::new(false) })
+    }
+
+    /// From now on, photos in new shares are sent without their metadata (T27, see `metadata`); the
+    /// stripped copy lives in this sender's store, the original is never touched.
+    pub fn set_strip_metadata(&self, on: bool) {
+        self.strip_metadata.store(on, Ordering::Relaxed);
     }
 
     /// Shares files and folders. Each chosen item keeps its own name at the top of the receiver's destination.
@@ -213,8 +227,18 @@ impl Sender {
         // because the collection's order is the offer's.
         let jobs = std::thread::available_parallelism().map_or(4, |n| n.get());
         let store = &self.store;
+        let strip = self.strip_metadata.load(Ordering::Relaxed);
         let mut imports = n0_future::stream::iter(files)
             .map(|(name, path)| async move {
+                if strip {
+                    let file = path.clone();
+                    let stripped = tokio::task::spawn_blocking(move || crate::metadata::strip_file(&file))
+                        .await?
+                        .with_context(|| format!("can't strip the metadata of {name}"))?;
+                    if let Some(bytes) = stripped {
+                        return anyhow::Ok((name, store.add_bytes(bytes).await?.hash));
+                    }
+                }
                 let mode = ImportMode::TryReference;
                 let tag = store.blobs().add_path_with_opts(AddPathOptions { path, format: BlobFormat::Raw, mode }).await?;
                 anyhow::Ok((name, tag.hash))

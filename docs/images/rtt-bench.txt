@@ -8,3 +8,19 @@ rtt 200 ms  iroh   366.98 s      47 Mbit/s  via proxy 103%
 rtt 200 ms  beamer  22.16 s     775 Mbit/s  via proxy 103%
 
 [exited with code 0]
+
+# 2026-12-18, BBRv3 congestion control (T25). `beamer` now uses BBRv3; `cubic` = Beamer's windows with QUIC's default controller.
+# 2 GB, no loss:
+rtt  20 ms  loss    0%  beamer  14.65 s    1173 Mbit/s  via proxy 103%
+rtt  50 ms  loss    0%  beamer  22.09 s     778 Mbit/s  via proxy 103%
+rtt 100 ms  loss    0%  beamer  24.38 s     705 Mbit/s  via proxy 103%
+rtt 200 ms  loss    0%  beamer  35.83 s     479 Mbit/s  via proxy 103%
+rtt 200 ms  loss    0%  cubic   31.35 s     548 Mbit/s  via proxy 103%
+rtt 200 ms  loss    0%  beamer  39.63 s     433 Mbit/s  via proxy 103%
+rtt 200 ms  loss    0%  cubic   21.42 s     802 Mbit/s  via proxy 103%
+rtt 200 ms  loss    0%  beamer  38.12 s     451 Mbit/s  via proxy 103%
+# 50 MB, packet loss:
+rtt  50 ms  loss    1%  beamer   1.14 s     369 Mbit/s  via proxy 104%
+rtt  50 ms  loss    1%  iroh   156.67 s       3 Mbit/s  via proxy 104%
+rtt  50 ms  loss    2%  beamer   1.18 s     356 Mbit/s  via proxy 105%
+rtt  50 ms  loss    2%  iroh   236.61 s       2 Mbit/s  via proxy 105%

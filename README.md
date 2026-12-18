@@ -21,7 +21,7 @@ Beamer is a Rust core with two front ends: a **CLI** and a **desktop app** (Taur
 
 ## Why Beamer
 
-- **Fast.** QUIC windows sized for long links: at 100 ms round trip it moved data at 401 Mbit/s where iroh's defaults (which sendme uses) manage 92. In memory it transfers 46% faster than sendme, and it hashes a folder on every core ([benchmark](#benchmark)).
+- **Fast.** QUIC windows sized for long links and BBRv3 congestion control: at 100 ms round trip it moved data at 705 Mbit/s where iroh's defaults (which sendme uses) manage 92, and with 1% packet loss at 50 ms it kept 369 Mbit/s where they fell to 3. In memory it transfers 35% faster than sendme, and it hashes a folder on every core ([benchmark](#benchmark)).
 - **Nothing is copied.** The sender reads files where they are. The receiver downloads into the destination's own disk and finishes with a move, so peak disk use is the file size plus about 1%.
 - **You see it before you take it.** The receiver gets the offer first: names, verified sizes, what was left out, and whether it fits. Nothing downloads until you accept.
 - **Hostile names are refused.** `../`, absolute paths, Windows device names (`CON`, `NUL`…), illegal characters and names that would collide on a case-insensitive disk are all rejected before anything touches the disk. Links in the destination can't lead files outside it.
@@ -35,13 +35,14 @@ Chosen by the sender for each share. The receiver reads the mode from the ticket
 
 | Mode | Who sees your IP | Speed |
 |---|---|---|
-| **Fast** (default) | The receiver, and the relay if one is needed | Direct when possible |
+| **Fast** (default) | The receiver, the relay if one is needed, and the local network (Beamer announces itself by mDNS so two computers on the same network find each other without a relay) | Direct when possible |
 | **Private** | The relay only. The ticket carries no IP addresses, and data always goes through the relay. | Whatever the relay carries |
 | **Anonymous** | Nobody: both sides go through Tor (needs the `tor` daemon) | Slow (about 1 MB/s measured on localhost) |
 
 - Every connection uses QUIC with TLS 1.3 and the **post-quantum hybrid key exchange X25519MLKEM768**. Endpoints are authenticated with Ed25519. Beamer adds no cryptography of its own.
 - Both screens show a short **fingerprint** of the sender's key (`6IZQ-IB23-F65C-UWTP`). Compare it by voice or chat to be sure the ticket is theirs.
 - **Your own relay** can replace the public n0 relays (`--relay https://…`, or in Settings).
+- **Photo metadata** can be removed before sending (Settings, or `--strip-metadata`): EXIF, XMP, IPTC and comments go, the image data stays byte for byte, and the rotation is kept.
 - A new key every run, and no telemetry, analytics or crash reporting.
 
 ### Run your own relay
@@ -107,6 +108,7 @@ The ticket is shortened above. `send` prints only the ticket on stdout and every
 | `--mode fast\|private\|anonymous` | Pick the privacy mode. |
 | `--exclude .git,node_modules,'*.tmp'` | Leave out names (case-insensitive; `*.x` matches by ending). |
 | `--qr` | Also print the `beam://` link as a QR code. |
+| `--strip-metadata` | Send JPEG, PNG and WebP photos without location, camera, dates and comments. The image data is unchanged, and so is your file. |
 | `beamer receive <ticket\|beam://…>` | Read the offer, then accept. Run it again to resume. |
 | `--to <dir>` `--yes` `--direct-only` | Choose the destination, skip the prompt, refuse relays. |
 | `--overwrite` / `--keep-both` | What to do with files already in the destination. |
@@ -156,20 +158,29 @@ One machine (loopback), a 10 GB random file, SATA SSD (btrfs). `scripts/bench` r
 
 Beamer and sendme tie here because the SSD is the limit for both (it was 78–86% busy). The differences show once the disk or the distance changes:
 
-**Far links.** iroh's default QUIC windows hold 1.25 MB per stream, sized for 100 Mbit/s at 100 ms, and a file goes over one stream, so throughput falls as the round trip grows. Beamer sizes them for 1 Gbit/s at up to ~500 ms. Measured with `crates/beamer-core/examples/rtt_bench.rs`: a 2 GB file through a local UDP proxy that delays every packet ([raw output](docs/images/rtt-bench.txt)). Beamer's figures are capped by the proxy, not by Beamer.
+**Far links.** iroh's default QUIC windows hold 1.25 MB per stream, sized for 100 Mbit/s at 100 ms, and a file goes over one stream, so throughput falls as the round trip grows. Beamer sizes them for 1 Gbit/s at up to ~500 ms. Measured with `crates/beamer-core/examples/rtt_bench.rs`: a 2 GB file through a local UDP proxy that delays every packet ([raw output](docs/images/rtt-bench.txt)).
 
 | Round trip | iroh defaults (as in sendme) | Beamer |
 |---|---|---|
-| 20 ms | 360 Mbit/s | 371 Mbit/s |
-| 50 ms | 173 Mbit/s | **398 Mbit/s** |
-| 100 ms | 92 Mbit/s | **401 Mbit/s** |
-| 200 ms | 47 Mbit/s | **775 Mbit/s** |
+| 20 ms | 360 Mbit/s | **1173 Mbit/s** |
+| 50 ms | 173 Mbit/s | **778 Mbit/s** |
+| 100 ms | 92 Mbit/s | **705 Mbit/s** |
+| 200 ms | 47 Mbit/s | **433–479 Mbit/s** |
+
+**Lossy links.** QUIC's default congestion control (Cubic) reads every lost packet as congestion and halves its speed, so a little random loss, as on Wi-Fi or a long path, stalls it. Beamer uses BBRv3, which paces by measured bandwidth instead. Same harness, 50 ms round trip, a 50 MB file, the proxy dropping that share of data packets:
+
+| Loss | iroh defaults (as in sendme) | Beamer |
+|---|---|---|
+| 1% | 156.7 s (3 Mbit/s) | **1.14 s (369 Mbit/s)** |
+| 2% | 236.6 s (2 Mbit/s) | **1.18 s (356 Mbit/s)** |
+
+The cost: on a loss-free link BBRv3 is not always faster. At 200 ms it moved 433–451 Mbit/s where Beamer's windows with Cubic reached 548–802, and on loopback it is slower too, which shows in the in-memory row below.
 
 **In memory** (`/dev/shm`, 4 GB, 5 alternating rounds, median):
 
 | | Transfer | Hashing before the ticket, one file | Hashing, 16-file folder |
 |---|---|---|---|
-| **beamer** | **4.50 s** (7.6 Gbit/s) | 1.67 s | 0.27 s |
+| **beamer** | **4.90 s** (7.0 Gbit/s) | 1.67 s | 0.27 s |
 | sendme 0.37.3 | 6.60 s (5.2 Gbit/s) | 1.50 s | 0.25 s |
 
 sendme still hashes a single large file about 10% faster; both use iroh-blobs, and the cause isn't found yet. The SSD numbers vary a lot between runs on the same machine, depending on the page cache. An earlier run measured Beamer at 3.20 Gbit/s, but the file had just been written, so Beamer (which runs first) read it from RAM. A run on a busy machine measured 1.70. Read the table as a ranking, not exact speeds. LAN and cross-network runs are still to do (`REMOTE=user@host scripts/bench`).

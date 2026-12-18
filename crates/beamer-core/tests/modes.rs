@@ -90,6 +90,30 @@ async fn a_fast_ticket_reads_as_fast() {
     assert_eq!(Mode::of(share.ticket.addr()), Mode::Fast);
 }
 
+/// T26: on the local network a Fast receiver finds the sender by mDNS: here the ticket's only address
+/// is stale (the sender moved, say) and no relay is running.
+#[tokio::test]
+async fn fast_mode_finds_the_sender_on_the_lan() {
+    let lan_only = |b: iroh::endpoint::Builder| b.relay_mode(iroh::RelayMode::Disabled);
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("a.txt"), b"lan").unwrap();
+    let dest = tmp.path().join("dest");
+    std::fs::create_dir(&dest).unwrap();
+    let sender = Sender::new(net::bind_with(&Net::default(), lan_only).await.unwrap(), &tmp.path().join("store")).await.unwrap();
+    let share = sender.share(&[tmp.path().join("a.txt")], false, &[]).await.unwrap();
+    let stale = iroh::EndpointAddr::new(share.ticket.addr().id).with_ip_addr("192.0.2.1:9".parse().unwrap());
+    let bare = beamer_core::transfer::BlobTicket::new(
+        stale,
+        share.ticket.hash(),
+        share.ticket.format(),
+    );
+
+    let receiver = Receiver::new(net::bind_with(&Net::default(), lan_only).await.unwrap());
+    let offer = tokio::time::timeout(std::time::Duration::from_secs(20), receiver.fetch_offer(bare)).await.unwrap().unwrap();
+    receiver.accept(&offer, &dest, |_| {}).await.unwrap();
+    assert_eq!(std::fs::read(dest.join("a.txt")).unwrap(), b"lan");
+}
+
 /// T17: an own relay that isn't there fails at bind, naming the relay.
 #[tokio::test]
 async fn an_unreachable_own_relay_errors_clearly() {
