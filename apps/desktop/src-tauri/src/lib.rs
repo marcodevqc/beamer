@@ -1,13 +1,13 @@
 //! Tauri commands over beamer-core. One share and one receive at a time (T11, T12).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use beamer_core::manifest::Skipped;
 use beamer_core::net::{self, Mode, Net};
 use beamer_core::transfer::{self, Event, Offer, OnClash, Receiver, Sender, Share, fingerprint};
 use serde::{Deserialize, Serialize};
-use tauri::{AppHandle, Manager, RunEvent, State, ipc::Channel};
+use tauri::{AppHandle, Emitter, Manager, RunEvent, State, ipc::Channel};
 use tokio::sync::Mutex;
 use tokio::task::AbortHandle;
 
@@ -321,15 +321,58 @@ async fn leave_receive(engine: State<'_, Mutex<Engine>>) -> Result<(), String> {
     Ok(())
 }
 
+/// T29: paths the app was asked to send (command line, a second launch, macOS "Open with"), waiting for the
+/// Send panel to take them.
+#[derive(Default)]
+struct Launch(std::sync::Mutex<Vec<PathBuf>>);
+
+/// The paths in a command line: existing files and folders, relative ones against `cwd`. The program name
+/// and anything that looks like a flag are skipped.
+fn launch_paths(args: impl IntoIterator<Item = String>, cwd: &Path) -> Vec<PathBuf> {
+    args.into_iter().skip(1).filter(|a| !a.starts_with('-')).map(|a| cwd.join(a)).filter(|p| p.exists()).collect()
+}
+
+fn queue_paths(app: &AppHandle, paths: Vec<PathBuf>) {
+    if paths.is_empty() {
+        return;
+    }
+    app.state::<Launch>().0.lock().unwrap_or_else(|e| e.into_inner()).extend(paths);
+    app.emit("open-paths", ()).ok();
+}
+
+/// Hands the waiting paths to the Send panel, once.
+#[tauri::command]
+fn take_launch_paths(launch: State<'_, Launch>) -> Vec<PathBuf> {
+    std::mem::take(&mut *launch.0.lock().unwrap_or_else(|e| e.into_inner()))
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let cwd = std::env::current_dir().unwrap_or_default();
+    let mut builder = tauri::Builder::default();
+    // `pnpm second` (BEAMER_SECOND=1) runs a second window on purpose, to send between two on one machine.
+    if std::env::var_os("BEAMER_SECOND").is_none() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                window.unminimize().ok();
+                window.set_focus().ok();
+            }
+            queue_paths(app, launch_paths(args, Path::new(&cwd)));
+        }));
+    }
+    builder
         .plugin(tauri_plugin_dialog::init())
         .manage(Mutex::new(Engine::default()))
-        .invoke_handler(tauri::generate_handler![start_share, set_keep_sharing, set_expiry, stop_share, fetch_offer, free_space, existing_files, accept_offer, take_text, cancel_receive, leave_receive])
+        .manage(Launch(std::sync::Mutex::new(launch_paths(std::env::args(), &cwd))))
+        .invoke_handler(tauri::generate_handler![start_share, set_keep_sharing, set_expiry, stop_share, fetch_offer, free_space, existing_files, accept_offer, take_text, cancel_receive, leave_receive, take_launch_paths])
         .build(tauri::generate_context!())
         .expect("error while building Beamer")
         .run(|app, event| {
+            // macOS hands "Open with" files to the running app as events, not arguments.
+            #[cfg(target_os = "macos")]
+            if let RunEvent::Opened { urls } = &event {
+                queue_paths(app, urls.iter().filter_map(|u| u.to_file_path().ok()).collect());
+            }
             if let RunEvent::Exit = event
                 && let Ok(dir) = store_dir(app)
             {
@@ -337,4 +380,20 @@ pub fn run() {
                 std::fs::remove_dir_all(dir).ok();
             }
         });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::launch_paths;
+
+    #[test]
+    fn launch_paths_keeps_existing_paths_resolved_against_cwd() {
+        let tmp = tempfile::tempdir().unwrap();
+        std::fs::write(tmp.path().join("a.txt"), b"a").unwrap();
+        std::fs::create_dir(tmp.path().join("dir")).unwrap();
+        let abs = tmp.path().join("a.txt").to_string_lossy().into_owned();
+        let args = ["beamer-desktop", "a.txt", "dir", "--flag", "missing.txt", &abs].map(String::from);
+        let got = launch_paths(args, tmp.path());
+        assert_eq!(got, [tmp.path().join("a.txt"), tmp.path().join("dir"), tmp.path().join("a.txt")]);
+    }
 }

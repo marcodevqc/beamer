@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ArrowUpFromLine, FolderOpen, Files, MessageSquareText } from "lucide-react";
-import { MAX_TEXT_BYTES, human, inApp, pickPaths, type What } from "../../lib/engine";
+import { MAX_TEXT_BYTES, human, inApp, onLaunchPaths, pickPaths, type What } from "../../lib/engine";
 import type { Mode } from "../../lib/settings";
 import { ModePicker, TorSpeedNotice } from "../privacy/mode-picker";
 
@@ -38,6 +38,16 @@ export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare
     });
     return () => void unlisten.then((f) => f());
   }, []);
+
+  // Each "Send with Beamer" launch adds to the selection (Windows starts one per selected file).
+  useEffect(
+    () =>
+      onLaunchPaths((more) => {
+        setText(null);
+        setPaths((p) => [...p, ...more.filter((m) => !p.includes(m))]);
+      }),
+    [],
+  );
 
   const [pickError, setPickError] = useState<string | null>(null);
   const choose = async (kind: "files" | "folder") => {

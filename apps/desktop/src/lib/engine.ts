@@ -1,4 +1,5 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { downloadDir } from "@tauri-apps/api/path";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { Mode } from "./settings";
@@ -41,6 +42,16 @@ export async function pickPaths(kind: "files" | "folder"): Promise<string[]> {
 }
 
 export const inApp = isTauri;
+
+/** T29: files the app was opened with ("Open with", "Send with Beamer", the command line), now and on every
+ * later launch. Returns the unsubscribe. */
+export function onLaunchPaths(add: (paths: string[]) => void): () => void {
+  if (!inApp()) return () => {};
+  const take = () => invoke<string[]>("take_launch_paths").then((p) => p.length && add(p), () => {});
+  const unlisten = listen("open-paths", take);
+  void take();
+  return () => void unlisten.then((f) => f());
+}
 
 export interface Skipped { path: string; reason: string }
 export interface ShareInfo { ticket: string; skipped: Skipped[]; mode: Mode; fingerprint: string }

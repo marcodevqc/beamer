@@ -8,7 +8,7 @@
     "build": "tsc -b && vite build",
     "lint": "oxlint",
     "preview": "vite preview",
-    "second": "../../target/debug/beamer-desktop",
+    "second": "BEAMER_SECOND=1 ../../target/debug/beamer-desktop",
     "tauri": "tauri"
   },
   "dependencies": {
