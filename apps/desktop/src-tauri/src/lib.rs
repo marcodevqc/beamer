@@ -362,6 +362,8 @@ pub fn run() {
     }
     builder
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(tauri_plugin_process::init())
         .manage(Mutex::new(Engine::default()))
         .manage(Launch(std::sync::Mutex::new(launch_paths(std::env::args(), &cwd))))
         .invoke_handler(tauri::generate_handler![start_share, set_keep_sharing, set_expiry, stop_share, fetch_offer, free_space, existing_files, accept_offer, take_text, cancel_receive, leave_receive, take_launch_paths])

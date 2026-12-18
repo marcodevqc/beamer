@@ -33,9 +33,8 @@ jobs:
       - id: create
         name: Create the draft
         run: |
-          # 0.x versions are marked as pre-releases.
-          case "$TAG" in v0.*) pre=--prerelease ;; *) pre= ;; esac
-          gh release create "$TAG" --draft $pre --verify-tag --generate-notes --title "Beamer $TAG"
+          # Not marked pre-release: the updater reads releases/latest, which skips pre-releases (README says 0.x is pre-release).
+          gh release create "$TAG" --draft --verify-tag --generate-notes --title "Beamer $TAG"
           id=$(gh release view "$TAG" --json databaseId --jq .databaseId)
           test -n "$id"
           echo "id=$id" >> "$GITHUB_OUTPUT"
@@ -137,6 +136,8 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           # Ad-hoc: without any signature Apple Silicon reports a downloaded app as "damaged".
           APPLE_SIGNING_IDENTITY: ${{ runner.os == 'macOS' && '-' || '' }}
+          # T30: signs the update bundles; tauri-action adds each platform to the release's latest.json.
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
         with:
           projectPath: apps/desktop
           tauriScript: pnpm tauri
@@ -155,6 +156,11 @@ jobs:
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY"
           sha256sum * > ../SHA256SUMS
           cat ../SHA256SUMS
+          # Every desktop job merges its platforms into one latest.json; fail if a parallel upload lost some.
+          jq -r '.platforms | keys[]' latest.json
+          for p in linux-x86_64 linux-aarch64 windows-x86_64 windows-aarch64 darwin-aarch64 darwin-x86_64; do
+            jq -e --arg p "$p" '.platforms[$p]' latest.json > /dev/null || { echo "latest.json lacks $p"; exit 1; }
+          done
           gh release upload "$TAG" ../SHA256SUMS --repo "$GITHUB_REPOSITORY"
       - name: Publish
         run: gh release edit "$TAG" --draft=false --repo "$GITHUB_REPOSITORY"

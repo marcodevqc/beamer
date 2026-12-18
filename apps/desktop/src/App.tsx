@@ -9,6 +9,7 @@ import { SharingScreen } from "./features/sharing/sharing-screen";
 import { ReceiveFlow } from "./features/receive/receive-flow";
 import { SettingsScreen } from "./features/settings/settings-screen";
 import { HistoryScreen } from "./features/history/history-screen";
+import { UpdateBar } from "./features/update/update-bar";
 
 // Browser preview can't pick real files; /#sample-sharing shows the Sharing screen with sample data.
 const previewShare: Share | null =
@@ -67,6 +68,7 @@ export default function App() {
           )}
         </div>
       </header>
+      <UpdateBar enabled={settings.checkUpdates} idle={home && !showSettings && !showHistory} />
 
       {sharing ? (
         <SharingScreen {...sharing} net={settings} keepByDefault={settings.keepSharing} stripMetadata={settings.stripMetadata} onClose={() => setSharing(null)} />

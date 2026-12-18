@@ -116,7 +116,7 @@ The ticket is shortened above. `send` prints only the ticket on stdout and every
 
 ## Install
 
-Download the CLI or the desktop app for Linux (`.deb`, `.rpm`, `.AppImage`), Windows (`.msi`, setup `.exe`) or macOS (universal `.dmg` for Apple Silicon and Intel) from [Releases](https://github.com/marcodevqc/beamer/releases), and check it against `SHA256SUMS`. The installers add Beamer to "Open with" on Linux and macOS, and a right-click "Send with Beamer" on Windows (setup `.exe` only); the files open on the Send panel of the running app.
+Download the CLI or the desktop app for Linux (`.deb`, `.rpm`, `.AppImage`), Windows (`.msi`, setup `.exe`) or macOS (universal `.dmg` for Apple Silicon and Intel) from [Releases](https://github.com/marcodevqc/beamer/releases), and check it against `SHA256SUMS`. The installers add Beamer to "Open with" on Linux and macOS, and a right-click "Send with Beamer" on Windows (setup `.exe` only); the files open on the Send panel of the running app. From the release after v0.1.3, the desktop app asks GitHub for a newer release at start (Settings can turn this off) and offers it; it installs only on your click and only if it carries Beamer's update signature.
 
 The builds aren't signed with a developer certificate yet:
 - **Windows:** SmartScreen warns before the first run.

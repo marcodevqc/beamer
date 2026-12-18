@@ -74,6 +74,21 @@ export function SettingsScreen({ settings, onChange, onClose }: Props) {
           </span>
         </label>
 
+        <label className="switch">
+          <input
+            type="checkbox"
+            role="switch"
+            checked={settings.checkUpdates}
+            onChange={(e) => onChange({ ...settings, checkUpdates: e.target.checked })}
+          />
+          <span>
+            Check for updates at start
+            <span className="helper block">
+              Asks GitHub for the latest release, so GitHub sees your IP address. Nothing installs until you choose it, and only a release signed with Beamer’s key.
+            </span>
+          </span>
+        </label>
+
         <div className="field field--setting">
           <label htmlFor={`${id}-relay`}>Your own relay</label>
           <input

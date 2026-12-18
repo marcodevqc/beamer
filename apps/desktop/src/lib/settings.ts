@@ -11,12 +11,14 @@ export interface Settings {
   torPort: number;
   /** T27: photos are sent without their metadata. */
   stripMetadata: boolean;
+  /** T30: ask GitHub for a newer signed release at start. */
+  checkUpdates: boolean;
 }
 
 export type Mode = "fast" | "private" | "anonymous";
 
 const KEY = "beamer.settings";
-const DEFAULTS: Settings = { directOnly: false, keepSharing: false, mode: "fast", relay: "", torPort: 9051, stripMetadata: false };
+const DEFAULTS: Settings = { directOnly: false, keepSharing: false, mode: "fast", relay: "", torPort: 9051, stripMetadata: false, checkUpdates: true };
 
 /** Same rule as the core's parse_relay; the core checks again. Returns the problem, or null. */
 export function relayProblem(text: string): string | null {
