@@ -4,6 +4,7 @@ import {
   MODE_LABEL, acceptOffer, cancelReceive, defaultDestination, existingFiles, fetchOffer, freeSpace, human, leaveReceive, pickPaths, takeText,
   type NetSettings, type Offer, type OnClash, type PathInfo, type Received,
 } from "../../lib/engine";
+import { addHistory } from "../../lib/history";
 
 type Live = { bytes: number; total: number; path: PathInfo | null; paused: boolean };
 type Phase =
@@ -11,10 +12,19 @@ type Phase =
   | { kind: "offer"; offer: Offer }
   | { kind: "transfer"; offer: Offer; dest: string }
   | { kind: "done"; offer: Offer; dest: string; received: Received; secs: number }
+  | { kind: "paused"; offer: Offer; dest: string; onClash: OnClash; bytes: number }
   | { kind: "failed"; message: string; offer?: Offer; dest?: string; onClash?: OnClash };
 
 const SHOWN_FILES = 500;
 const baseName = (p: string) => p.split("/").filter(Boolean).pop() ?? p;
+/** One file's name, the folder they all sit in, or a count. */
+function offerName(offer: Offer) {
+  if (offer.files.length === 1) return baseName(offer.files[0].name);
+  const top = offer.files[0]?.name.split("/")[0];
+  return top && offer.files.every((f) => f.name.startsWith(`${top}/`)) ? top : `${offer.files.length} files`;
+}
+const record = (offer: Offer, dest: string, outcome: string, ok: boolean) =>
+  addHistory({ dir: "received", name: offerName(offer), size: offer.total, at: Date.now(), where: dest, outcome, ok });
 
 /** Ticket → offer → accept → live transfer → done. Leaving with Stop keeps verified data for a resume. */
 type Props = { ticket: string; directOnly: boolean; net: NetSettings; onClose: () => void };
@@ -22,6 +32,9 @@ type Props = { ticket: string; directOnly: boolean; net: NetSettings; onClose: (
 export function ReceiveFlow({ ticket, directOnly, net, onClose }: Props) {
   const [phase, setPhase] = useState<Phase>({ kind: "connecting" });
   const [live, setLive] = useState<Live>({ bytes: 0, total: 0, path: null, paused: false });
+  // Set by Pause, so the aborted download reads as paused rather than failed.
+  const pausing = useRef(false);
+  const bytesNow = useRef(0);
 
   useEffect(() => {
     let on = true;
@@ -39,17 +52,32 @@ export function ReceiveFlow({ ticket, directOnly, net, onClose }: Props) {
 
   // Started from the click, not an effect: a second accept on the same folder must never run.
   const accept = (offer: Offer, dest: string, onClash: OnClash) => {
+    pausing.current = false;
     setLive({ bytes: 0, total: offer.total, path: null, paused: false });
     setPhase({ kind: "transfer", offer, dest });
     const started = performance.now();
     acceptOffer(dest, onClash, (e) => {
-      if (e.event === "progress") setLive((l) => ({ ...l, ...e.data, paused: false }));
-      else if (e.event === "path") setLive((l) => ({ ...l, path: e.data }));
+      if (e.event === "progress") {
+        bytesNow.current = e.data.bytes;
+        setLive((l) => ({ ...l, ...e.data, paused: false }));
+      } else if (e.event === "path") setLive((l) => ({ ...l, path: e.data }));
       else setLive((l) => ({ ...l, paused: true }));
     }).then(
-      (received) => setPhase({ kind: "done", offer, dest, received, secs: (performance.now() - started) / 1000 }),
-      (e) => setPhase({ kind: "failed", message: String(e), offer, dest, onClash }),
+      (received) => {
+        record(offer, dest, "Received", true);
+        setPhase({ kind: "done", offer, dest, received, secs: (performance.now() - started) / 1000 });
+      },
+      (e) => {
+        if (pausing.current) return setPhase({ kind: "paused", offer, dest, onClash, bytes: bytesNow.current });
+        record(offer, dest, `Failed: ${String(e)}`, false);
+        setPhase({ kind: "failed", message: String(e), offer, dest, onClash });
+      },
     );
+  };
+  // Stops the download; what's verified stays in the folder's .beamer-partial and the offer stays open.
+  const pause = async () => {
+    pausing.current = true;
+    await cancelReceive().catch(() => {});
   };
 
   switch (phase.kind) {
@@ -66,7 +94,29 @@ export function ReceiveFlow({ ticket, directOnly, net, onClose }: Props) {
       if (phase.offer.text !== null) return <TextScreen offer={phase.offer} text={phase.offer.text} onClose={onClose} />;
       return <OfferScreen offer={phase.offer} onAccept={(dest, onClash) => accept(phase.offer, dest, onClash)} onDecline={onClose} />;
     case "transfer":
-      return <TransferScreen offer={phase.offer} dest={phase.dest} live={live} />;
+      return <TransferScreen offer={phase.offer} dest={phase.dest} live={live} onPause={pause} />;
+    case "paused": {
+      const { offer, dest, onClash, bytes } = phase;
+      const pct = offer.total ? Math.floor((bytes / offer.total) * 100) : 0;
+      const leave = () => {
+        record(offer, dest, `Paused at ${pct}%`, false);
+        onClose();
+      };
+      return (
+        <main className="split">
+          <section className="panel">
+            <Head title={`Paused: ${baseName(dest)}`} action={<button type="button" className="btn" onClick={leave}>Leave</button>} />
+            <Status
+              title={`${human(bytes)} of ${human(offer.total)} (${pct}%)`}
+              line="Everything verified so far stays on disk. Resume picks up from there while the sender is still sharing."
+            />
+            <div className="flex flex-wrap gap-3">
+              <button type="button" className="btn btn--primary" onClick={() => accept(offer, dest, onClash)}>Resume</button>
+            </div>
+          </section>
+        </main>
+      );
+    }
     case "done":
       return <DoneScreen {...phase} onClose={onClose} />;
     case "failed": {
@@ -271,7 +321,7 @@ function OfferScreen({ offer, onAccept, onDecline }: { offer: Offer; onAccept: (
   );
 }
 
-function TransferScreen({ offer, dest, live }: { offer: Offer; dest: string; live: Live }) {
+function TransferScreen({ offer, dest, live, onPause }: { offer: Offer; dest: string; live: Live; onPause: () => Promise<void> }) {
   const [rates, setRates] = useState<number[]>([]);
   const [stopping, setStopping] = useState(false);
   const bytes = useRef(live.bytes);
@@ -303,7 +353,7 @@ function TransferScreen({ offer, dest, live }: { offer: Offer; dest: string; liv
 
   const stop = async () => {
     setStopping(true);
-    await cancelReceive().catch(() => {});
+    await onPause();
   };
 
   const p = live.path;
@@ -314,7 +364,7 @@ function TransferScreen({ offer, dest, live }: { offer: Offer; dest: string; liv
           title={`Receiving into ${baseName(dest)}`}
           action={
             <button type="button" className="btn" onClick={stop} disabled={stopping} aria-busy={stopping}>
-              {stopping ? "Stopping…" : "Stop"}
+              {stopping ? "Pausing…" : "Pause"}
             </button>
           }
         />

@@ -1,7 +1,8 @@
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { Check, Copy, Link2 } from "lucide-react";
 import { MODE_LABEL, setExpiry, setKeepSharing, startShare, stopShare, type Activity, type Mode, type NetSettings, type ShareInfo, type What } from "../../lib/engine";
+import { addHistory } from "../../lib/history";
 
 const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 
@@ -34,6 +35,8 @@ export function SharingScreen({ what, mode, net, keepByDefault, stripMetadata, o
   const [expiry, setExpiryChoice] = useState<{ secs: number | null; at: number | null }>({ secs: null, at: null });
   const [now, setNow] = useState(() => Date.now());
   const id = useId();
+  // What the history entry needs when the screen closes; refs because the cleanup sees the first render.
+  const ended = useRef<{ started: boolean; done: number; error: string | null }>({ started: false, done: 0, error: null });
 
   // Ticks the time left; only while an expiry is set.
   useEffect(() => {
@@ -46,13 +49,37 @@ export function SharingScreen({ what, mode, net, keepByDefault, stripMetadata, o
   useEffect(() => {
     let live = true;
     // Initial value only; the switch changes it on the live share afterwards.
-    startShare(what, keepByDefault, mode, { relay: net.relay, torPort: net.torPort }, stripMetadata, (a) => live && setActivity(a)).then(
-      (i) => live && setInfo(i),
-      (e) => live && setError(String(e)),
+    startShare(what, keepByDefault, mode, { relay: net.relay, torPort: net.torPort }, stripMetadata, (a) => {
+      if (!live) return;
+      ended.current.done = a.done;
+      setActivity(a);
+    }).then(
+      (i) => {
+        if (!live) return;
+        ended.current.started = true;
+        setInfo(i);
+      },
+      (e) => {
+        if (!live) return;
+        ended.current.error = String(e);
+        setError(String(e));
+      },
     );
     return () => {
       live = false;
       void stopShare();
+      const { started, done, error } = ended.current;
+      if (!started && !error) return; // closed before it began (or React's dev double mount)
+      const paths = what.kind === "files" ? what.paths : [];
+      addHistory({
+        dir: "sent",
+        name: what.kind === "text" ? "Text message" : paths.length === 1 ? baseName(paths[0]) : `${paths.length} items`,
+        size: what.kind === "text" ? new TextEncoder().encode(what.text).length : null,
+        at: Date.now(),
+        where: MODE_LABEL[mode].split(",")[0], // "Anonymous", not "Anonymous, through Tor"
+        outcome: error ? `Failed: ${error}` : done === 0 ? "Not downloaded" : done === 1 ? "Downloaded" : `Downloaded ${done} times`,
+        ok: !error && done > 0,
+      });
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps -- restarting the share on a settings change would void the ticket
   }, [what, mode]);

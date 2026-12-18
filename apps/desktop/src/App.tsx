@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { Settings as SettingsIcon } from "lucide-react";
+import { History, Settings as SettingsIcon } from "lucide-react";
 import { getNetworkStatus, inApp, type NetworkStatus, type What } from "./lib/engine";
 import { loadSettings, saveSettings, type Mode, type Settings } from "./lib/settings";
 import { SendPanel } from "./features/home/send-panel";
@@ -8,6 +8,7 @@ import { NetworkBridge } from "./features/home/network-bridge";
 import { SharingScreen } from "./features/sharing/sharing-screen";
 import { ReceiveFlow } from "./features/receive/receive-flow";
 import { SettingsScreen } from "./features/settings/settings-screen";
+import { HistoryScreen } from "./features/history/history-screen";
 
 // Browser preview can't pick real files; /#sample-sharing shows the Sharing screen with sample data.
 const previewShare: Share | null =
@@ -26,6 +27,7 @@ export default function App() {
   const [receiving, setReceiving] = useState<string | null>(null);
   const [settings, setSettings] = useState<Settings>(loadSettings);
   const [showSettings, setShowSettings] = useState(false);
+  const [showHistory, setShowHistory] = useState(false);
 
   const fetchStatus = useCallback(() => getNetworkStatus().then(setStatus, (e) => setError(String(e))), []);
   useEffect(() => {
@@ -53,7 +55,12 @@ export default function App() {
           <p className="engine-state" aria-live="polite">
             {status ? STATE_LABEL[status.state] : error ? "Network unknown" : "Starting"}
           </p>
-          {home && !showSettings && (
+          {home && !showSettings && !showHistory && (
+            <button type="button" className="btn btn--icon" onClick={() => setShowHistory(true)} aria-label="History" title="History">
+              <History size={18} aria-hidden="true" />
+            </button>
+          )}
+          {home && !showSettings && !showHistory && (
             <button type="button" className="btn btn--icon" onClick={() => setShowSettings(true)} aria-label="Settings" title="Settings">
               <SettingsIcon size={18} aria-hidden="true" />
             </button>
@@ -65,6 +72,8 @@ export default function App() {
         <SharingScreen {...sharing} net={settings} keepByDefault={settings.keepSharing} stripMetadata={settings.stripMetadata} onClose={() => setSharing(null)} />
       ) : receiving ? (
         <ReceiveFlow ticket={receiving} directOnly={settings.directOnly} net={settings} onClose={() => setReceiving(null)} />
+      ) : showHistory ? (
+        <HistoryScreen onClose={() => setShowHistory(false)} />
       ) : showSettings ? (
         <SettingsScreen settings={settings} onChange={changeSettings} onClose={() => setShowSettings(false)} />
       ) : (

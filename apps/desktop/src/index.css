@@ -190,6 +190,13 @@ body { background: var(--color-paper); color: var(--color-ink-2); }
 
 /* Settings: one column, one measure */
 .settings { grid-template-columns: minmax(0, 44rem); align-content: start; }
+.history-list li { align-items: center; }
+.history-dir { flex: none; display: grid; place-items: center; width: 2rem; height: 2rem; border: var(--rule-hair) solid var(--color-rule); color: var(--color-muted); }
+.history-main { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.history-main .helper { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.history-end { display: flex; flex-direction: column; align-items: flex-end; flex: none; max-width: 40%; text-align: right; }
+.history-outcome { color: var(--color-ink-2); font-size: var(--text-sm); overflow-wrap: anywhere; }
+.history-outcome[data-ok="false"] { color: var(--color-muted); }
 
 .skeleton { display: inline-block; width: 8ch; height: 1em; background: var(--color-rule); animation: breathe 1.6s var(--ease-in-out) infinite alternate; }
 @keyframes breathe { from { opacity: 0.45; } to { opacity: 0.9; } }
