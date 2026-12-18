@@ -92,7 +92,7 @@ impl NetSettings {
     /// The relay URL is checked here too; the page's check is only a hint.
     fn net(self, mode: Mode) -> Result<Net, String> {
         let relay = self.relay.filter(|r| !r.trim().is_empty()).map(|r| net::parse_relay(&r)).transpose().map_err(err)?;
-        Ok(Net { mode, relay, tor_control_port: self.tor_port })
+        Ok(Net { mode, relay, tor_control_port: self.tor_port, announce: false })
     }
 }
 
@@ -135,7 +135,9 @@ async fn start_share(
         old.shutdown().await.ok();
     }
     if engine.sender.is_none() {
-        let endpoint = net::bind(&net).await.map_err(err)?;
+        // shortcut: the sender endpoint (and its LAN announcement) outlives a share until the app closes or the
+        // network settings change; rebind per share if that matters.
+        let endpoint = net::bind(&Net { announce: true, ..net.clone() }).await.map_err(err)?;
         engine.sender = Some((net, Sender::new(endpoint, &store_dir(&app)?).await.map_err(err)?));
     }
     let sender = &engine.sender.as_ref().expect("bound above").1;

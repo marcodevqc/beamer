@@ -2,7 +2,8 @@
 //! dates, names). Only metadata segments are dropped; the compressed image data is kept byte for byte,
 //! so the pixels are identical. The EXIF orientation is kept, or phone photos would arrive sideways.
 
-use img_parts::{Bytes, DynImage, ImageEXIF, jpeg::markers, webp::CHUNK_XMP};
+use anyhow::Context;
+use img_parts::{Bytes, DynImage, ImageEXIF, jpeg::markers};
 
 /// `data` without its metadata, or `None` when it isn't a JPEG, PNG or WebP (sent as it is).
 /// A file that claims one of those formats but doesn't parse is an error: sending it with its
@@ -18,16 +19,70 @@ pub fn strip(data: Bytes) -> anyhow::Result<Option<Bytes>> {
             markers::APP1..=markers::APP15 | markers::COM => false,
             _ => true,
         }),
-        DynImage::Png(png) => {
-            png.chunks_mut().retain(|c| !matches!(&c.kind(), b"eXIf" | b"tEXt" | b"zTXt" | b"iTXt" | b"tIME"))
+        // Allowlists: critical chunks plus the ones that change how the image looks; text, EXIF, C2PA,
+        // private and unknown chunks all go.
+        DynImage::Png(png) => png.chunks_mut().retain(|c| {
+            c.kind()[0].is_ascii_uppercase()
+                || matches!(&c.kind(), b"tRNS" | b"gAMA" | b"cHRM" | b"sRGB" | b"iCCP" | b"sBIT" | b"pHYs" | b"bKGD"
+                    | b"cICP" | b"mDCV" | b"cLLI" | b"acTL" | b"fcTL" | b"fdAT")
+        }),
+        DynImage::WebP(webp) => {
+            webp.chunks_mut().retain(|c| matches!(&c.id(), b"VP8 " | b"VP8L" | b"VP8X" | b"ALPH" | b"ANIM" | b"ANMF" | b"ICCP"))
         }
-        DynImage::WebP(webp) => webp.remove_chunks_by_id(CHUNK_XMP),
     }
     // Also updates the WebP header's flags for the chunks removed above.
     image.set_exif(orientation);
+    let scans_at = match &image {
+        DynImage::Jpeg(jpeg) => Some(2 + jpeg.segments().iter().take_while(|s| !s.has_entropy()).map(|s| s.len()).sum::<usize>()),
+        _ => None,
+    };
     let mut out = Vec::with_capacity(image.len());
     image.encoder().write_to(&mut out)?;
+    if let Some(at) = scans_at {
+        let scans = clean_scans(&out[at..])?;
+        out.truncate(at);
+        out.extend_from_slice(&scans);
+    }
     Ok(Some(out.into()))
+}
+
+/// A JPEG from its first scan on, which img-parts keeps as one opaque tail: without the APPn and COM
+/// segments between scans, and without anything after the end marker (MPF previews, motion-photo
+/// videos, each with their own EXIF).
+fn clean_scans(data: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let mut out = Vec::with_capacity(data.len());
+    let mut i = 0;
+    while i < data.len() {
+        if data[i] != 0xFF {
+            out.push(data[i]);
+            i += 1;
+            continue;
+        }
+        let Some(&marker) = data.get(i + 1) else { break };
+        match marker {
+            // Stuffed zero, fill byte, restart marker, TEM: scan data, no length. The next byte is copied next turn.
+            0x00 | 0xFF | 0xD0..=0xD7 | 0x01 => {
+                out.push(0xFF);
+                i += 1;
+            }
+            0xD9 => {
+                out.extend_from_slice(&[0xFF, 0xD9]);
+                return Ok(out);
+            }
+            0xD8 => anyhow::bail!("a JPEG start marker inside the image"),
+            _ => {
+                let len = data.get(i + 2..i + 4).map(|b| u16::from_be_bytes([b[0], b[1]]) as usize).context("JPEG cut short")?;
+                let end = i + 2 + len;
+                anyhow::ensure!(len >= 2 && end <= data.len(), "JPEG cut short");
+                if !matches!(marker, markers::APP0..=markers::APP15 | markers::COM) {
+                    out.extend_from_slice(&data[i..end]);
+                }
+                i = end;
+            }
+        }
+    }
+    // shortcut: a photo cut off before its end marker is sent as it is; nothing follows it to leak.
+    Ok(out)
 }
 
 /// `path` without its metadata if it's a photo (by content, not name), else `None`. Blocking.
@@ -73,7 +128,7 @@ fn orientation_exif(o: u16) -> Bytes {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use img_parts::{jpeg::Jpeg, png::{Png, PngChunk}, riff::{RiffChunk, RiffContent}, webp::WebP};
+    use img_parts::{jpeg::Jpeg, png::{Png, PngChunk}, riff::{RiffChunk, RiffContent}, webp::{CHUNK_XMP, WebP}};
 
     /// EXIF with orientation 6 (big-endian, like many cameras) and a fake GPS tag pointer.
     fn camera_exif() -> Bytes {
@@ -110,12 +165,32 @@ mod tests {
         assert_eq!(rest, *Jpeg::from_bytes(original).unwrap().segments());
     }
 
+    /// Metadata after the first scan: img-parts keeps it all as scan data, so it needs its own pass.
+    /// A comment between scans (progressive JPEGs have several), and an image appended after EOI as
+    /// phones do (MPF previews, motion photos), carrying its own EXIF.
+    #[test]
+    fn jpeg_loses_metadata_hidden_after_the_scan() {
+        let original = include_bytes!("../tests/fixtures/photo.jpg");
+        let (body, eoi) = original.split_at(original.len() - 2);
+        assert_eq!(eoi, b"\xFF\xD9");
+        let mut tagged = body.to_vec();
+        tagged.extend_from_slice(b"\xFF\xFE\x00\x08Alice!");
+        tagged.extend_from_slice(eoi);
+        tagged.extend_from_slice(b"\xFF\xD8\xFF\xE1\x00\x19Exif\0\0GPS 45.50N 73.56W\xFF\xD9");
+        assert!(leaks(&tagged));
+
+        let out = strip(tagged.into()).unwrap().unwrap();
+        assert!(!leaks(&out), "metadata left");
+        assert_eq!(&out[..], &original[..], "the clean image is all that's left");
+    }
+
     #[test]
     fn png_loses_its_metadata_and_keeps_its_pixels() {
         let original = Bytes::from_static(include_bytes!("../tests/fixtures/photo.png"));
         let mut png = Png::from_bytes(original.clone()).unwrap();
         png.chunks_mut().insert(1, PngChunk::new(*b"tEXt", Bytes::from_static(b"Author\0Alice!")));
         png.chunks_mut().insert(1, PngChunk::new(*b"iTXt", Bytes::from_static(b"XML:com.adobe.xmp\0\0\0\0\0<x>Alice!</x>")));
+        png.chunks_mut().insert(1, PngChunk::new(*b"caBX", Bytes::from_static(b"c2pa Alice!"))); // unknown to the list
         png.set_exif(Some(camera_exif()));
         let tagged = png.encoder().bytes();
         assert!(leaks(&tagged));
@@ -133,6 +208,7 @@ mod tests {
         let original = Bytes::from_static(include_bytes!("../tests/fixtures/photo.webp"));
         let mut webp = WebP::from_bytes(original.clone()).unwrap();
         webp.chunks_mut().push(RiffChunk::new(CHUNK_XMP, RiffContent::Data(Bytes::from_static(b"<x>Alice!</x>"))));
+        webp.chunks_mut().push(RiffChunk::new(*b"C2PA", RiffContent::Data(Bytes::from_static(b"Alice!"))));
         webp.set_exif(Some(camera_exif()));
         let tagged = webp.encoder().bytes();
         assert!(leaks(&tagged));

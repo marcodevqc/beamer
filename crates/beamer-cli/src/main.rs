@@ -87,7 +87,7 @@ struct NetArgs {
 
 impl NetArgs {
     fn net(self, mode: Mode) -> Net {
-        Net { mode, relay: self.relay, tor_control_port: Some(self.tor_control_port) }
+        Net { mode, relay: self.relay, tor_control_port: Some(self.tor_control_port), announce: false }
     }
 }
 
@@ -185,7 +185,7 @@ async fn send(what: What, keep_sharing: bool, expire: Option<Duration>, qr: bool
     if text.is_none() {
         eprintln!("Preparing {} item(s)… (hashing; large files take a while)", what.paths.len());
     }
-    let sender = Sender::new(net::bind(net).await?, &store_dir).await?;
+    let sender = Sender::new(net::bind(&Net { announce: true, ..net.clone() }).await?, &store_dir).await?;
     sender.set_strip_metadata(what.strip_metadata);
     let result = serve(&sender, &what, text, keep_sharing, expire, qr).await;
     sender.shutdown().await.ok();

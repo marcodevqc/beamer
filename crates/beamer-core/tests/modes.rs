@@ -99,7 +99,7 @@ async fn fast_mode_finds_the_sender_on_the_lan() {
     std::fs::write(tmp.path().join("a.txt"), b"lan").unwrap();
     let dest = tmp.path().join("dest");
     std::fs::create_dir(&dest).unwrap();
-    let sender = Sender::new(net::bind_with(&Net::default(), lan_only).await.unwrap(), &tmp.path().join("store")).await.unwrap();
+    let sender = Sender::new(net::bind_with(&Net { announce: true, ..Net::default() }, lan_only).await.unwrap(), &tmp.path().join("store")).await.unwrap();
     let share = sender.share(&[tmp.path().join("a.txt")], false, &[]).await.unwrap();
     let stale = iroh::EndpointAddr::new(share.ticket.addr().id).with_ip_addr("192.0.2.1:9".parse().unwrap());
     let bare = beamer_core::transfer::BlobTicket::new(

@@ -92,6 +92,8 @@ pub struct Net {
     pub relay: Option<RelayUrl>,
     /// Tor control port; `None` = 9051.
     pub tor_control_port: Option<u16>,
+    /// Fast mode: announce this endpoint on the LAN by mDNS. Senders only; a receiver just looks up.
+    pub announce: bool,
 }
 
 /// A relay URL from the user: https only, with a host.
@@ -118,9 +120,12 @@ pub async fn bind_with(net: &Net, tweak: impl FnOnce(Builder) -> Builder) -> Res
     }
     match net.mode {
         Mode::Private => builder = builder.clear_ip_transports(),
-        // Finds the other computer on the LAN even when the ticket's addresses are stale (T26). Announces this
-        // endpoint's id and addresses to the LAN, which a Fast ticket already gives away; never in Private.
-        Mode::Fast => builder = builder.address_lookup(iroh_mdns_address_lookup::MdnsAddressLookup::builder().service_name("beamer")),
+        // Finds the other computer on the LAN even when the ticket's addresses are stale (T26). A sender announces
+        // its id and addresses to the LAN, which a Fast ticket already gives away; never in Private.
+        Mode::Fast => {
+            let mdns = iroh_mdns_address_lookup::MdnsAddressLookup::builder().service_name("beamer").advertise(net.announce);
+            builder = builder.address_lookup(mdns)
+        }
         Mode::Anonymous => unreachable!("bound by bind_tor above"),
     }
     let endpoint = tweak(builder).bind().await?;
