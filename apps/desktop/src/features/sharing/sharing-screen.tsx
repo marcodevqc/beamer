@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { Check, Copy, Link2 } from "lucide-react";
 import { MODE_LABEL, setExpiry, setKeepSharing, startShare, stopShare, type Activity, type Mode, type NetSettings, type ShareInfo, type What } from "../../lib/engine";
@@ -35,8 +35,6 @@ export function SharingScreen({ what, mode, net, keepByDefault, stripMetadata, o
   const [expiry, setExpiryChoice] = useState<{ secs: number | null; at: number | null }>({ secs: null, at: null });
   const [now, setNow] = useState(() => Date.now());
   const id = useId();
-  // What the history entry needs when the screen closes; refs because the cleanup sees the first render.
-  const ended = useRef<{ started: boolean; done: number; error: string | null }>({ started: false, done: 0, error: null });
 
   // Ticks the time left; only while an expiry is set.
   useEffect(() => {
@@ -48,27 +46,29 @@ export function SharingScreen({ what, mode, net, keepByDefault, stripMetadata, o
   // One share per mount; leaving the screen stops it.
   useEffect(() => {
     let live = true;
+    // What the history entry needs when the share ends; the cleanup would only see the first render's state.
+    const ended: { started: boolean; done: number; error: string | null } = { started: false, done: 0, error: null };
     // Initial value only; the switch changes it on the live share afterwards.
     startShare(what, keepByDefault, mode, { relay: net.relay, torPort: net.torPort }, stripMetadata, (a) => {
       if (!live) return;
-      ended.current.done = a.done;
+      ended.done = a.done;
       setActivity(a);
     }).then(
       (i) => {
         if (!live) return;
-        ended.current.started = true;
+        ended.started = true;
         setInfo(i);
       },
       (e) => {
         if (!live) return;
-        ended.current.error = String(e);
+        ended.error = String(e);
         setError(String(e));
       },
     );
     return () => {
       live = false;
       void stopShare();
-      const { started, done, error } = ended.current;
+      const { started, done, error } = ended;
       if (!started && !error) return; // closed before it began (or React's dev double mount)
       const paths = what.kind === "files" ? what.paths : [];
       addHistory({
