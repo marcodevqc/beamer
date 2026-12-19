@@ -53,9 +53,11 @@ export default function App() {
       <header className="topbar">
         <span className="wordmark">Beamer</span>
         <div className="topbar-end">
-          <p className="engine-state" aria-live="polite">
+          {/* shortcut: the network status is a fixed sample (engine.ts SAMPLE), so the app hides it rather than
+              show made-up numbers; show it again once the core reports real values. */}
+          {!inApp() && <p className="engine-state" aria-live="polite">
             {status ? STATE_LABEL[status.state] : error ? "Network unknown" : "Starting"}
-          </p>
+          </p>}
           {home && !showSettings && !showHistory && (
             <button type="button" className="btn btn--icon" onClick={() => setShowHistory(true)} aria-label="History" title="History">
               <History size={18} aria-hidden="true" />
@@ -85,7 +87,7 @@ export default function App() {
         </main>
       )}
 
-      <NetworkBridge status={status && { ...status, directOnly: settings.directOnly }} error={error} onRetry={load} />
+      {!inApp() && <NetworkBridge status={status && { ...status, directOnly: settings.directOnly }} error={error} onRetry={load} />}
     </div>
   );
 }
