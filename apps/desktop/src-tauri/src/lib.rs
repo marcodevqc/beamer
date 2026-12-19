@@ -81,6 +81,8 @@ struct ShareInfo {
 struct Activity {
     connected: bool,
     done: u64,
+    /// Anonymous only: our half of the Tor circuit to the latest receiver.
+    circuit: Vec<RelayView>,
 }
 
 fn err(e: impl std::fmt::Display) -> String {
@@ -164,10 +166,11 @@ async fn start_share(
     };
 
     // Ends when the share is dropped (its watch senders go with it) or the page stops listening.
-    let (mut done, mut connected) = (share.receivers_done(), share.receiver_connected());
+    let (mut done, mut connected, circuit) = (share.receivers_done(), share.receiver_connected(), share.receiver_circuit());
     tauri::async_runtime::spawn(async move {
         loop {
-            let now = Activity { connected: *connected.borrow_and_update(), done: *done.borrow_and_update() };
+            let circuit = circuit().into_iter().map(|r| RelayView { nickname: r.nickname, fingerprint: r.fingerprint }).collect();
+            let now = Activity { connected: *connected.borrow_and_update(), done: *done.borrow_and_update(), circuit };
             if on_activity.send(now).is_err() {
                 return;
             }

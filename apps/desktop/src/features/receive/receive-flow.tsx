@@ -2,8 +2,9 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, Copy, FolderOpen } from "lucide-react";
 import {
   MODE_LABEL, acceptOffer, cancelReceive, defaultDestination, existingFiles, fetchOffer, freeSpace, human, leaveReceive, onAndroid, pickPaths, takeText,
-  type NetSettings, type Offer, type OnClash, type PathInfo, type Received, type TorRelay,
+  type NetSettings, type Offer, type OnClash, type PathInfo, type Received,
 } from "../../lib/engine";
+import { Circuit } from "../privacy/circuit";
 import { addHistory } from "../../lib/history";
 
 type Live = { bytes: number; total: number; path: PathInfo | null; paused: boolean };
@@ -398,36 +399,12 @@ function TransferScreen({ offer, dest, live, onPause }: { offer: Offer; dest: st
           <Readout label="Round trip" value={p ? `${p.rttMs} ms` : "…"} />
         </dl>
         {p?.tor ? (
-          p.circuit.length > 0 ? <Circuit relays={p.circuit} /> : <p className="helper">Reading the Tor circuit…</p>
+          p.circuit.length > 0 ? <Circuit relays={p.circuit} peer="Sender" /> : <p className="helper">Reading the Tor circuit…</p>
         ) : (
           <p className="helper" title={p?.remote}>{p ? `Other end: ${p.remote}` : "Finding the path…"}</p>
         )}
       </section>
     </main>
-  );
-}
-
-const HOP_ROLE = ["Guard", "Middle", "Rendezvous"];
-
-/** Our half of the Tor circuit, then the sender's half, which Tor hides from us (and ours from them). */
-function Circuit({ relays }: { relays: TorRelay[] }) {
-  const short = (f: string) => (f.length > 13 ? `${f.slice(0, 7)}…${f.slice(-4)}` : f);
-  return (
-    <figure className="circuit">
-      <figcaption className="field-label">Your Tor circuit to the sender</figcaption>
-      <ol>
-        <li className="circuit-end"><span className="circuit-role">You</span></li>
-        {relays.map((r, i) => (
-          <li key={r.fingerprint || i}>
-            <span className="circuit-role">{relays.length === 3 ? HOP_ROLE[i] : `Relay ${i + 1}`}</span>
-            <span className="circuit-name">{r.nickname || "Unlisted relay"}</span>
-            <code className="circuit-fp" title={r.fingerprint}>{short(r.fingerprint)}</code>
-          </li>
-        ))}
-        <li className="circuit-hidden"><span className="circuit-role">Sender’s half</span><span className="circuit-name">3 relays, hidden by Tor</span></li>
-        <li className="circuit-end"><span className="circuit-role">Sender</span></li>
-      </ol>
-    </figure>
   );
 }
 

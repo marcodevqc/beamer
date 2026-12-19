@@ -73,6 +73,8 @@ struct OpenShare {
     expires: Option<Instant>,
     /// Receivers let in so far, so one that had the offer before the expiry can still download it.
     admitted: HashSet<EndpointId>,
+    /// The receiver let in most recently, for its Tor circuit.
+    last: Option<EndpointId>,
     /// Receivers that reported done.
     done: watch::Sender<u64>,
     /// Open connections that asked for this share; true while any is open.
@@ -115,6 +117,13 @@ impl Share {
     /// (closed connection, or the idle timeout if it vanished).
     pub fn receiver_connected(&self) -> watch::Receiver<bool> {
         self.connected.clone()
+    }
+
+    /// Tor only: our half of the circuit to the receiver let in most recently; empty otherwise.
+    /// A function, so a status loop can read it without holding the share.
+    pub fn receiver_circuit(&self) -> impl Fn() -> Vec<TorRelay> + Send + 'static {
+        let (shares, hash) = (self.shares.clone(), self.ticket.hash());
+        move || shares.lock().unwrap().get(&hash).and_then(|s| s.last).map(tor_circuit).unwrap_or_default()
     }
 
     /// Switches keep-sharing while sharing. Turning it on reopens a one-time share that already finished.
@@ -175,6 +184,7 @@ impl Sender {
                             .filter(|s| s.serving(peer))
                             .map(|s| {
                                 s.admitted.extend(peer);
+                                s.last = peer.or(s.last);
                                 s.conns.insert(msg.inner.connection_id);
                                 s.connected.send_if_modified(|c| !std::mem::replace(c, true));
                             })
@@ -257,7 +267,7 @@ impl Sender {
         self.shares
             .lock()
             .unwrap()
-            .insert(root.hash(), OpenShare { keep_sharing, expires: None, admitted: HashSet::new(), done: done_tx, connected: connected_tx, conns: HashSet::new() });
+            .insert(root.hash(), OpenShare { keep_sharing, expires: None, admitted: HashSet::new(), last: None, done: done_tx, connected: connected_tx, conns: HashSet::new() });
         Ok(Share { ticket, skipped: manifest.skipped, done, connected, shares: self.shares.clone(), _root: root })
     }
 

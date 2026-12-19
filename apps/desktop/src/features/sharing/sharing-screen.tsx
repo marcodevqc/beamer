@@ -2,6 +2,7 @@ import { useEffect, useId, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { Check, Copy, Link2 } from "lucide-react";
 import { MODE_LABEL, setExpiry, setKeepSharing, startShare, stopShare, type Activity, type Mode, type NetSettings, type ShareInfo, type What } from "../../lib/engine";
+import { Circuit } from "../privacy/circuit";
 import { addHistory } from "../../lib/history";
 
 const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
@@ -27,7 +28,7 @@ type Props = { what: What; mode: Mode; net: NetSettings; keepByDefault: boolean;
 export function SharingScreen({ what, mode, net, keepByDefault, stripMetadata, onClose }: Props) {
   const [info, setInfo] = useState<ShareInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [activity, setActivity] = useState<Activity>({ connected: false, done: 0 });
+  const [activity, setActivity] = useState<Activity>({ connected: false, done: 0, circuit: [] });
   const [keep, setKeep] = useState(keepByDefault);
   // shortcut: "Delivered" assumes one-time; a receiver that finishes after keep-sharing is switched off reads the same.
   const [copied, setCopied] = useState<"ticket" | "link" | "failed" | null>(null);
@@ -175,6 +176,7 @@ export function SharingScreen({ what, mode, net, keepByDefault, stripMetadata, o
               </div>
             </dl>
             <p className="helper">The receiver sees the same fingerprint. Compare it with them by voice or chat before they accept.</p>
+            {activity.circuit.length > 0 && <Circuit relays={activity.circuit} peer="Receiver" />}
             {!closed && !expired && <div className="field">
               <span className="field-label" id={`${id}-ticket`}>Ticket</span>
               <output className="ticket-text" aria-labelledby={`${id}-ticket`}>{info.ticket}</output>
