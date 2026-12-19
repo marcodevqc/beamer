@@ -411,12 +411,14 @@ pub struct TorRelay {
     pub nickname: String,
     /// `$` and the hex RSA identity, as Tor Metrics shows it.
     pub fingerprint: String,
+    /// Two-letter country code (e.g. "DE") from arti's embedded geoip database; empty if unknown.
+    pub country: String,
 }
 
 #[cfg(feature = "tor")]
 fn tor_circuit(peer: iroh::EndpointId) -> Vec<TorRelay> {
     let hops = iroh_tor_transport::circuit_to(peer).unwrap_or_default();
-    hops.into_iter().map(|h| TorRelay { nickname: h.nickname, fingerprint: h.fingerprint }).collect()
+    hops.into_iter().map(|h| TorRelay { nickname: h.nickname, fingerprint: h.fingerprint, country: h.country }).collect()
 }
 
 #[cfg(not(feature = "tor"))]

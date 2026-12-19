@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use beamer_core::manifest::Skipped;
 use beamer_core::net::{self, Mode, Net};
-use beamer_core::transfer::{self, Event, Offer, OnClash, Receiver, Sender, Share, fingerprint};
+use beamer_core::transfer::{self, Event, Offer, OnClash, Receiver, Sender, Share, TorRelay, fingerprint};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, ipc::Channel};
 use tokio::sync::Mutex;
@@ -58,6 +58,13 @@ enum TransferEvent {
 struct RelayView {
     nickname: String,
     fingerprint: String,
+    country: String,
+}
+
+impl From<TorRelay> for RelayView {
+    fn from(r: TorRelay) -> Self {
+        RelayView { nickname: r.nickname, fingerprint: r.fingerprint, country: r.country }
+    }
 }
 
 #[derive(Serialize)]
@@ -169,7 +176,7 @@ async fn start_share(
     let (mut done, mut connected, circuit) = (share.receivers_done(), share.receiver_connected(), share.receiver_circuit());
     tauri::async_runtime::spawn(async move {
         loop {
-            let circuit = circuit().into_iter().map(|r| RelayView { nickname: r.nickname, fingerprint: r.fingerprint }).collect();
+            let circuit = circuit().into_iter().map(RelayView::from).collect();
             let now = Activity { connected: *connected.borrow_and_update(), done: *done.borrow_and_update(), circuit };
             if on_activity.send(now).is_err() {
                 return;
@@ -312,7 +319,7 @@ async fn accept_offer(engine: State<'_, Mutex<Engine>>, dest: PathBuf, on_clash:
                         ipv6: p.ipv6,
                         remote: p.remote,
                         rtt_ms: p.rtt.as_millis() as u64,
-                        circuit: p.circuit.into_iter().map(|r| RelayView { nickname: r.nickname, fingerprint: r.fingerprint }).collect(),
+                        circuit: p.circuit.into_iter().map(RelayView::from).collect(),
                     },
                     Event::Paused => TransferEvent::Paused,
                 };

@@ -118,7 +118,7 @@ The ticket is shortened above. `send` prints only the ticket on stdout and every
 
 Download the CLI or the desktop app for Linux (`.deb`, `.rpm`, or `.AppImage` for glibc 2.39+ such as Ubuntu 24.04 and Arch), Windows (`.msi`, setup `.exe`) or macOS (universal `.dmg` for Apple Silicon and Intel) from [Releases](https://github.com/marcodevqc/beamer/releases), and check it against `SHA256SUMS`. The installers add Beamer to "Open with" on Linux and macOS, and a right-click "Send with Beamer" on Windows (setup `.exe` only); the files open on the Send panel of the running app. From v0.1.4 on, the desktop app asks GitHub for a newer release at start (Settings can turn this off) and offers it; it installs only on your click and only if it carries Beamer's update signature.
 
-Android (from v0.1.5): `beamer-…-android-arm64.apk` on the same Releases page; allow "Install unknown apps" for your browser or file manager once. It sends and receives like the desktop app, with three differences: picked files are copied into the app's cache before sending (Android only hands out file streams), received files go to `Download/Beamer`, and there is no Anonymous mode yet (built-in Tor isn't tested on Android). Updates come as a new APK; the app doesn't check for them.
+Android (from v0.1.5): `beamer-…-android-arm64.apk` on the same Releases page; allow "Install unknown apps" for your browser or file manager once. It sends and receives like the desktop app, Anonymous mode included, with two differences: picked files are copied into the app's cache before sending (Android only hands out file streams), and received files go to `Download/Beamer`. Updates come as a new APK; the app doesn't check for them.
 
 The builds aren't signed with a developer certificate yet:
 - **Windows:** SmartScreen warns before the first run.
@@ -141,7 +141,7 @@ pnpm install
 pnpm tauri dev      # or: pnpm tauri build
 ```
 
-Anonymous mode needs nothing installed: Tor ([arti](https://gitlab.torproject.org/tpo/core/arti)) runs inside Beamer. The first Anonymous share after starting the app waits for Tor to connect; Tor's directory cache is kept between runs, onion keys are not written to disk. The receiver sees its own three relays (guard, middle, rendezvous); the sender's half stays hidden, by design.
+Anonymous mode needs nothing installed: Tor ([arti](https://gitlab.torproject.org/tpo/core/arti)) runs inside Beamer. The first Anonymous share after starting the app waits for Tor to connect; Tor's directory cache is kept between runs, onion keys are not written to disk. Each side sees its own three relays (guard, middle, rendezvous) with their country and flag, looked up offline in arti's built-in geoip database (it adds 8 MB to the binary); the other side's half stays hidden, by design. Tested over the real Tor network on Linux, Android (emulator, both directions) and the Windows CLI under Wine; macOS is covered by CI builds only.
 
 ## Benchmark
 

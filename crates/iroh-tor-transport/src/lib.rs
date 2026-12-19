@@ -75,6 +75,8 @@ pub struct Hop {
     pub nickname: String,
     /// `$` and the hex RSA identity, as Tor Metrics shows it.
     pub fingerprint: String,
+    /// ISO 3166-1 alpha-2 code from arti's embedded geoip database (e.g. "DE"); empty if unknown.
+    pub country: String,
 }
 
 /// The relays of our last circuit to each peer: our half only (guard, middle, rendezvous point);
@@ -88,6 +90,7 @@ pub fn circuit_to(peer: EndpointId) -> Option<Vec<Hop>> {
 }
 
 fn record_circuit(tor: &TorClient<PreferredRuntime>, peer: EndpointId, stream: &arti_client::DataStream) {
+    use tor_geoip::HasCountryCode;
     use tor_linkspec::HasRelayIds;
     use tor_proto::client::stream::ClientStreamCtrl;
     let Some(tunnel) = stream.client_stream_ctrl().and_then(|c| c.tunnel()) else { return };
@@ -97,9 +100,13 @@ fn record_circuit(tor: &TorClient<PreferredRuntime>, peer: EndpointId, stream: &
     let hops = path
         .iter()
         .filter_map(|e| e.as_chan_target())
-        .map(|t| Hop {
-            nickname: netdir.as_ref().and_then(|d| d.by_ids(t)).map(|r| r.rs().nickname().to_string()).unwrap_or_default(),
-            fingerprint: t.rsa_identity().map(|id| id.to_string()).unwrap_or_default(),
+        .map(|t| {
+            let relay = netdir.as_ref().and_then(|d| d.by_ids(t));
+            Hop {
+                nickname: relay.as_ref().map(|r| r.rs().nickname().to_string()).unwrap_or_default(),
+                fingerprint: t.rsa_identity().map(|id| id.to_string()).unwrap_or_default(),
+                country: relay.and_then(|r| r.country_code()).map(|c| c.as_ref().to_string()).unwrap_or_default(),
+            }
         })
         .collect();
     if let Ok(mut map) = CIRCUITS.lock() {

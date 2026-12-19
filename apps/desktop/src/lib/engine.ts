@@ -103,8 +103,8 @@ export interface Offer {
   total: number;
   spaceNeeded: number;
 }
-/** One Tor relay: nickname from the consensus ("" if unlisted), fingerprint as `$` + hex. */
-export interface TorRelay { nickname: string; fingerprint: string }
+/** One Tor relay: nickname from the consensus ("" if unlisted), fingerprint as `$` + hex, two-letter country ("" if unknown). */
+export interface TorRelay { nickname: string; fingerprint: string; country: string }
 /** circuit: Tor only, our half of it, guard first; the other side's half is hidden from us. */
 export interface PathInfo { direct: boolean; tor: boolean; ipv6: boolean; remote: string; rttMs: number; circuit: TorRelay[] }
 export type TransferEvent =

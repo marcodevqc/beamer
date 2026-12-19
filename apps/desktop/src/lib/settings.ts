@@ -15,8 +15,6 @@ export interface Settings {
 
 export type Mode = "fast" | "private" | "anonymous";
 
-import { onAndroid } from "./engine";
-
 const KEY = "beamer.settings";
 const DEFAULTS: Settings = { directOnly: false, keepSharing: false, mode: "fast", relay: "", stripMetadata: false, checkUpdates: true };
 
@@ -37,7 +35,7 @@ export function loadSettings(): Settings {
   try {
     const s: Settings = { ...DEFAULTS, ...JSON.parse(localStorage.getItem(KEY) ?? "{}") };
     // Stored values may be stale or hand-edited: fall back field by field.
-    if (!["fast", "private", "anonymous"].includes(s.mode) || (onAndroid && s.mode === "anonymous")) s.mode = DEFAULTS.mode;
+    if (!["fast", "private", "anonymous"].includes(s.mode)) s.mode = DEFAULTS.mode;
     if (typeof s.relay !== "string" || relayProblem(s.relay)) s.relay = DEFAULTS.relay;
     return s;
   } catch {

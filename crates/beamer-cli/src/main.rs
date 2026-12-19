@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 use beamer_core::net::{self, Mode, Net, RelayUrl};
-use beamer_core::transfer::{Event, Offer, OnClash, PathInfo, Receiver, Sender, available_space, fingerprint, parse_ticket};
+use beamer_core::transfer::{Event, Offer, OnClash, PathInfo, Receiver, Sender, TorRelay, available_space, fingerprint, parse_ticket};
 use clap::{Args, CommandFactory, Parser, Subcommand};
 
 #[derive(Parser)]
@@ -217,8 +217,19 @@ async fn serve(sender: &Sender, what: &What, text: Option<String>, keep_sharing:
     tokio::pin!(expired);
     let mut done = share.receivers_done();
     let mut connected = share.receiver_connected();
+    let (circuit, mut circuit_shown) = (share.receiver_circuit(), Mode::of(share.ticket.addr()) != Mode::Anonymous);
     loop {
         tokio::select! {
+            // Our circuit to the receiver is recorded once our stream to its onion opens, shortly after it connects.
+            () = tokio::time::sleep(Duration::from_millis(500)), if !circuit_shown && *connected.borrow() => {
+                let relays = circuit();
+                if !relays.is_empty() {
+                    circuit_shown = true;
+                    print_circuit(&relays, "receiver");
+                }
+            }
+            // Wakes the loop when a receiver connects, so the branch above can start polling.
+            r = connected.changed(), if !circuit_shown => circuit_shown |= r.is_err(),
             () = &mut expired => {
                 eprintln!("Expired: no new receivers.");
                 // A receiver already downloading may finish; then stop.
@@ -246,6 +257,14 @@ async fn serve(sender: &Sender, what: &What, text: Option<String>, keep_sharing:
             }
         }
     }
+}
+
+fn print_circuit(relays: &[TorRelay], peer: &str) {
+    let hops: Vec<String> = relays
+        .iter()
+        .map(|r| format!("{} {}{}", r.nickname, r.fingerprint, if r.country.is_empty() { String::new() } else { format!(" ({})", r.country) }))
+        .collect();
+    eprintln!("\r\x1b[2KTor circuit, our half: you -> {} -> ({peer}'s half, hidden) -> {peer}", hops.join(" -> "));
 }
 
 async fn receive(ticket: &str, dest: &Path, yes: bool, direct_only: bool, on_clash: OnClash, net: NetArgs) -> Result<()> {
@@ -391,8 +410,7 @@ impl Bar {
             Event::Path(p) => {
                 if !self.circuit_shown && !p.circuit.is_empty() {
                     self.circuit_shown = true;
-                    let hops: Vec<String> = p.circuit.iter().map(|r| format!("{} {}", r.nickname, r.fingerprint)).collect();
-                    eprintln!("\r\x1b[2KTor circuit, our half: you -> {} -> (sender's half, hidden) -> sender", hops.join(" -> "));
+                    print_circuit(&p.circuit, "sender");
                 }
                 self.path = Some(p)
             }

@@ -1,5 +1,4 @@
 import { useId } from "react";
-import { onAndroid } from "../../lib/engine";
 import type { Mode } from "../../lib/settings";
 
 /** What each mode shows to whom (spec R15, R19). */
@@ -17,7 +16,7 @@ export function ModePicker({ value, onChange, legend }: { value: Mode; onChange:
     <fieldset className="modes" aria-describedby={`${id}-line`}>
       <legend className="field-label">{legend}</legend>
       <div className="modes-row">
-        {MODES.filter((m) => !(onAndroid && m.mode === "anonymous")).map((m) => (
+        {MODES.map((m) => (
           <label key={m.mode} className="mode-option">
             <input type="radio" name={id} value={m.mode} checked={value === m.mode} onChange={() => onChange(m.mode)} />
             <span>{m.name}</span>

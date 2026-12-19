@@ -31,7 +31,7 @@ body { background: var(--color-paper); color: var(--color-ink-2); }
 .split > .panel > * { flex-shrink: 0; }
 /* A scrolling panel gives no spare height: a flex-basis-0 field would collapse to nothing. */
 .split > .panel > .field { flex: none; }
-.panel-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-md); min-height: 40px; }
+.panel-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-md); min-height: 40px; }
 .panel-head h2 { flex-shrink: 0; max-width: none; font-size: var(--text-3xl); letter-spacing: -0.04em; color: var(--color-ink); }
 .split .panel-head h2 { overflow: hidden; font-size: var(--text-2xl); letter-spacing: -0.03em; text-overflow: ellipsis; white-space: nowrap; }
 .panel-note { min-width: 0; font-size: var(--text-sm); color: var(--color-muted); text-align: end; }
@@ -121,17 +121,20 @@ body { background: var(--color-paper); color: var(--color-ink-2); }
 /* Tor circuit: a route line with a stop per relay; the part Tor hides is dashed. */
 .circuit { margin: var(--space-md) 0 0; }
 .circuit ol { margin: var(--space-xs) 0 0; padding: 0; list-style: none; }
-.circuit li { position: relative; display: grid; grid-template-columns: minmax(0, 6.5rem) minmax(0, 1fr) auto; column-gap: var(--space-sm); align-items: baseline; padding: var(--space-2xs) 0 var(--space-2xs) var(--space-lg); font-size: var(--text-sm); }
+.circuit li { position: relative; display: grid; grid-template-columns: minmax(0, 6.5rem) minmax(0, 1fr); column-gap: var(--space-sm); align-items: baseline; padding: var(--space-2xs) 0 var(--space-2xs) var(--space-lg); font-size: var(--text-sm); }
 .circuit li::before { content: ""; position: absolute; left: 5px; top: 0; bottom: 0; border-left: var(--rule-hair) solid var(--color-muted-2); }
-.circuit li:first-child::before { top: 50%; }
-.circuit li:last-child::before { bottom: 50%; }
-.circuit li::after { content: ""; position: absolute; left: 1px; top: calc(50% - 4px); width: 9px; height: 9px; box-sizing: border-box; border: var(--rule-hair) solid var(--color-ink-2); background: var(--color-rule-2); }
+.circuit li:first-child::before { top: calc(var(--space-2xs) + 0.5lh); }
+.circuit li:last-child::before { bottom: auto; height: calc(var(--space-2xs) + 0.5lh); }
+.circuit li::after { content: ""; position: absolute; left: 1px; top: calc(var(--space-2xs) + 0.5lh - 4px); width: 9px; height: 9px; box-sizing: border-box; border: var(--rule-hair) solid var(--color-ink-2); background: var(--color-rule-2); }
 .circuit .circuit-end::after { border-color: var(--color-accent); background: var(--color-accent); }
 .circuit .circuit-hidden::before { border-left-style: dashed; }
 .circuit .circuit-hidden::after { border-style: dashed; border-color: var(--color-muted-2); background: transparent; }
 .circuit-role { color: var(--color-muted); }
 .circuit-name { overflow: hidden; color: var(--color-ink); text-overflow: ellipsis; white-space: nowrap; }
 .circuit-hidden .circuit-name { color: var(--color-muted); font-style: italic; }
+.circuit-flag { display: inline-block; width: 16px; height: 12px; margin-right: var(--space-xs); vertical-align: -1px; outline: var(--rule-hair) solid var(--color-rule); outline-offset: 0; }
+.circuit-relay { display: grid; min-width: 0; }
+.circuit-meta { overflow: hidden; color: var(--color-muted); font-size: var(--text-xs); text-overflow: ellipsis; white-space: nowrap; }
 .circuit-fp { font: 400 var(--text-xs)/1 var(--font-outlier); color: var(--color-muted); }
 .file-now { overflow: hidden; font-family: var(--font-outlier); text-overflow: ellipsis; white-space: nowrap; }
 .notice { padding: var(--space-sm) var(--space-md); border: var(--rule-hair) solid var(--color-accent-2); background: color-mix(in oklab, var(--color-paper) 88%, var(--color-accent-2)); color: var(--color-ink); font-size: var(--text-sm); }
@@ -207,6 +210,7 @@ body { background: var(--color-paper); color: var(--color-ink-2); }
 
 /* Who is on the other end: mode and fingerprint side by side */
 .readouts--two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.readouts--two .readout dd { white-space: normal; }
 /* Never cut a fingerprint: it is only useful whole. */
 .readouts .readout--code dd { font-size: var(--text-lg); letter-spacing: 0.02em; white-space: normal; text-overflow: clip; overflow-wrap: anywhere; }
 
