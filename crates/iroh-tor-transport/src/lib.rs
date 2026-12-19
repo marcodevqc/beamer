@@ -151,6 +151,9 @@ pub(crate) struct TorPacket {
 }
 
 const FLAG_SEGMENT_SIZE: u8 = 0x01;
+/// Largest frame a peer may send: a full GSO batch (max_transmit_segments × u16 segment size).
+const MAX_PACKET_LEN: usize = MAX_TRANSMIT_SEGMENTS * u16::MAX as usize;
+const MAX_TRANSMIT_SEGMENTS: usize = 32;
 /// Transport id for the Tor user transport.
 const TOR_USER_TRANSPORT_ID: u64 = 0x544f52;
 
@@ -224,6 +227,10 @@ pub(crate) async fn read_tor_packet<R: AsyncRead + Unpin>(
     let mut len_bytes = [0u8; 4];
     reader.read_exact(&mut len_bytes).await?;
     let len = u32::from_be_bytes(len_bytes) as usize;
+    // The length comes from whoever reached our onion address: cap it before allocating.
+    if len > MAX_PACKET_LEN {
+        return Err(io::Error::new(io::ErrorKind::InvalidData, "tor packet too large"));
+    }
 
     let mut data = vec![0u8; len];
     reader.read_exact(&mut data).await?;
@@ -271,7 +278,14 @@ impl TorPacketService {
 
     /// Handle packets on a single stream until EOF.
     pub(crate) async fn handle_stream(&self, mut stream: Stream) -> io::Result<()> {
+        // One stream, one sender: a frame claiming another id than the first ends the stream.
+        // shortcut: the first id is still unproven (QUIC's handshake authenticates the peer, not this
+        // label); add a signed challenge if the label is ever trusted for more than routing replies.
+        let mut first = None;
         while let Some(packet) = read_tor_packet(&mut stream).await? {
+            if *first.get_or_insert(packet.from) != packet.from {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "tor stream changed its sender id"));
+            }
             let _ = self.sender.send(packet).await;
         }
         Ok(())
@@ -695,7 +709,7 @@ impl CustomEndpoint for TorCustomEndpoint {
     }
 
     fn max_transmit_segments(&self) -> NonZeroUsize {
-        NonZeroUsize::new(32).unwrap()
+        NonZeroUsize::new(MAX_TRANSMIT_SEGMENTS).unwrap()
     }
 
     fn poll_recv(

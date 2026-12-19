@@ -142,3 +142,12 @@ fn test_onion_address_format() {
     assert!(addr.ends_with(".onion") && addr.len() == 62, "{addr}");
     assert_eq!(addr.parse::<tor_hscrypto::pk::HsId>().unwrap().as_ref(), id.as_bytes());
 }
+
+#[tokio::test]
+async fn test_oversized_packet_rejected_before_allocating() {
+    // flags=0, 32-byte sender id, then a length of u32::MAX: must fail without allocating 4 GB.
+    let mut frame = vec![0u8; 1 + 32];
+    frame.extend_from_slice(&u32::MAX.to_be_bytes());
+    let err = read_tor_packet(&mut frame.as_slice()).await.unwrap_err();
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+}
