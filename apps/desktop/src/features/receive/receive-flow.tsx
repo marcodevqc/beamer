@@ -2,7 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, Copy, FolderOpen } from "lucide-react";
 import {
   MODE_LABEL, acceptOffer, cancelReceive, defaultDestination, existingFiles, fetchOffer, freeSpace, human, leaveReceive, onAndroid, pickPaths, takeText,
-  type NetSettings, type Offer, type OnClash, type PathInfo, type Received,
+  type NetSettings, type Offer, type OnClash, type PathInfo, type Received, type TorRelay,
 } from "../../lib/engine";
 import { addHistory } from "../../lib/history";
 
@@ -38,7 +38,7 @@ export function ReceiveFlow({ ticket, directOnly, net, onClose }: Props) {
 
   useEffect(() => {
     let on = true;
-    fetchOffer(ticket, directOnly, { relay: net.relay, torPort: net.torPort }).then(
+    fetchOffer(ticket, directOnly, { relay: net.relay }).then(
       (offer) => on && setPhase({ kind: "offer", offer }),
       (e) => on && setPhase({ kind: "failed", message: String(e) }),
     );
@@ -392,13 +392,42 @@ function TransferScreen({ offer, dest, live, onPause }: { offer: Offer; dest: st
         )}
         <dl className="readouts readouts--stack">
           <Readout label="Mode" value={MODE_LABEL[offer.mode]} />
-          <Readout label="Route" value={p ? (p.tor ? "Tor" : p.direct ? "Direct" : "Relay") : "…"} lit={!!p?.direct} />
-          <Readout label="Network" value={p ? (p.tor ? "Through Tor" : p.direct ? (p.ipv6 ? "IPv6" : "IPv4") : "Through the relay") : "…"} />
+          {/* Through Tor the mode already says the route; the circuit below shows it. */}
+          {!p?.tor && <Readout label="Route" value={p ? (p.direct ? "Direct" : "Relay") : "…"} lit={!!p?.direct} />}
+          {!p?.tor && <Readout label="Network" value={p ? (p.direct ? (p.ipv6 ? "IPv6" : "IPv4") : "Through the relay") : "…"} />}
           <Readout label="Round trip" value={p ? `${p.rttMs} ms` : "…"} />
         </dl>
-        <p className="helper" title={p?.remote}>{p ? `Other end: ${p.remote}` : "Finding the path…"}</p>
+        {p?.tor ? (
+          p.circuit.length > 0 ? <Circuit relays={p.circuit} /> : <p className="helper">Reading the Tor circuit…</p>
+        ) : (
+          <p className="helper" title={p?.remote}>{p ? `Other end: ${p.remote}` : "Finding the path…"}</p>
+        )}
       </section>
     </main>
+  );
+}
+
+const HOP_ROLE = ["Guard", "Middle", "Rendezvous"];
+
+/** Our half of the Tor circuit, then the sender's half, which Tor hides from us (and ours from them). */
+function Circuit({ relays }: { relays: TorRelay[] }) {
+  const short = (f: string) => (f.length > 13 ? `${f.slice(0, 7)}…${f.slice(-4)}` : f);
+  return (
+    <figure className="circuit">
+      <figcaption className="field-label">Your Tor circuit to the sender</figcaption>
+      <ol>
+        <li className="circuit-end"><span className="circuit-role">You</span></li>
+        {relays.map((r, i) => (
+          <li key={r.fingerprint || i}>
+            <span className="circuit-role">{relays.length === 3 ? HOP_ROLE[i] : `Relay ${i + 1}`}</span>
+            <span className="circuit-name">{r.nickname || "Unlisted relay"}</span>
+            <code className="circuit-fp" title={r.fingerprint}>{short(r.fingerprint)}</code>
+          </li>
+        ))}
+        <li className="circuit-hidden"><span className="circuit-role">Sender’s half</span><span className="circuit-name">3 relays, hidden by Tor</span></li>
+        <li className="circuit-end"><span className="circuit-role">Sender</span></li>
+      </ol>
+    </figure>
   );
 }
 

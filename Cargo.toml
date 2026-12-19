@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/beamer-core", "crates/beamer-cli", "apps/desktop/src-tauri"]
+members = ["crates/beamer-core", "crates/beamer-cli", "crates/iroh-tor-transport", "apps/desktop/src-tauri"]
 
 [workspace.package]
 version = "0.1.4"

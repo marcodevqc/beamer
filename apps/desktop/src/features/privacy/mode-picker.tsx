@@ -6,7 +6,7 @@ import type { Mode } from "../../lib/settings";
 const MODES: { mode: Mode; name: string; line: string }[] = [
   { mode: "fast", name: "Fast", line: "Direct when possible, relay as fallback. Anyone with the ticket sees your IP." },
   { mode: "private", name: "Private", line: "Always through the relay. Your IP stays out of the ticket; the relay sees both ends." },
-  { mode: "anonymous", name: "Anonymous", line: "Through Tor on both computers. Nobody learns either IP. Needs the Tor daemon." },
+  { mode: "anonymous", name: "Anonymous", line: "Through Tor on both computers. Nobody learns either IP. Tor is built in." },
 ];
 
 /** Radio group: arrow keys move between modes, the line under it explains the chosen one. */
@@ -33,7 +33,7 @@ export function ModePicker({ value, onChange, legend }: { value: Mode; onChange:
 export function TorSpeedNotice() {
   return (
     <p className="notice" role="note">
-      Tor is slow: about 1 MB/s at best (measured on one computer), so 1 GB takes 20 minutes or more. Both computers need the Tor daemon running.
+      Tor is slow: 0.27 MB/s in our test across the Tor network, so 1 GB takes about an hour. The first share after starting Beamer also waits for Tor to connect.
     </p>
   );
 }

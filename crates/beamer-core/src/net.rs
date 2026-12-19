@@ -20,14 +20,15 @@ pub enum Mode {
     Fast,
     /// No IP transports: the ticket holds relay URL + endpoint id, data always crosses the relay.
     Private,
-    /// Through Tor onion services on both sides (system `tor` daemon).
+    /// Through Tor onion services on both sides (Tor runs inside the app, arti).
     Anonymous,
 }
 
 /// iroh-tor-transport's custom transport id ("TOR"); known here so builds without Tor still read the mode.
 const TOR_TRANSPORT_ID: u64 = 0x544F52;
-/// The `tor` daemon's default control port.
-pub const TOR_CONTROL_PORT: u16 = 9051;
+/// How long the first Anonymous bind waits for Tor to bootstrap.
+#[cfg(feature = "tor")]
+const TOR_BOOTSTRAP_TIMEOUT: Duration = Duration::from_secs(120);
 
 /// Bytes in flight per connection, each way. iroh's default (1.25 MB a stream) is sized for 100 Mbit/s at
 /// 100 ms, and iroh-blobs sends each file on one stream, so it capped a far link at ~100 Mbit/s whatever
@@ -90,8 +91,8 @@ pub struct Net {
     pub mode: Mode,
     /// The user's own relay (R18), replacing n0's. Not used by Anonymous, which has no relay.
     pub relay: Option<RelayUrl>,
-    /// Tor control port; `None` = 9051.
-    pub tor_control_port: Option<u16>,
+    /// Where Tor keeps its state and directory cache; `None` = arti's default directories.
+    pub tor_dir: Option<std::path::PathBuf>,
     /// Fast mode: announce this endpoint on the LAN by mDNS. Senders only; a receiver just looks up.
     pub announce: bool,
 }
@@ -144,35 +145,38 @@ pub async fn bind_with(net: &Net, tweak: impl FnOnce(Builder) -> Builder) -> Res
     Ok(endpoint)
 }
 
-/// How to get a `tor` daemon with a control port, shown instead of ever falling back to another mode.
-pub fn tor_setup_help(port: u16) -> String {
-    format!(
-        "Anonymous mode needs the Tor daemon running with its control port on 127.0.0.1:{port}.\n\
-         Linux: install `tor` (e.g. `sudo pacman -S tor` or `sudo apt install tor`), then run\n\
-         \u{20}  tor --ControlPort {port} --CookieAuthentication 0\n\
-         Windows: download the Tor Expert Bundle from torproject.org, unpack it, then run\n\
-         \u{20}  tor.exe --ControlPort {port} --CookieAuthentication 0\n\
-         Both computers need it. Nothing was sent."
-    )
+/// The process's one Tor client, started by the first Anonymous bind and shared after.
+#[cfg(feature = "tor")]
+async fn tor_client(net: &Net) -> Result<Arc<iroh_tor_transport::TorClient<iroh_tor_transport::PreferredRuntime>>> {
+    static TOR: tokio::sync::OnceCell<Arc<iroh_tor_transport::TorClient<iroh_tor_transport::PreferredRuntime>>> =
+        tokio::sync::OnceCell::const_new();
+    TOR.get_or_try_init(|| async {
+        let dirs = net.tor_dir.as_ref().map(|d| (d.join("state"), d.join("cache")));
+        let started = iroh_tor_transport::bootstrap(dirs.as_ref().map(|(s, c)| (s.as_path(), c.as_path())));
+        match tokio::time::timeout(TOR_BOOTSTRAP_TIMEOUT, started).await {
+            Ok(Ok(tor)) => Ok(tor),
+            Ok(Err(e)) => Err(anyhow!("Tor couldn't start: {e}. Nothing was sent.")),
+            Err(_) => Err(anyhow!(
+                "Tor didn't connect within {} s: check the internet connection, or whether Tor is blocked on this network. Nothing was sent.",
+                TOR_BOOTSTRAP_TIMEOUT.as_secs()
+            )),
+        }
+    })
+    .await
+    .cloned()
 }
 
 #[cfg(feature = "tor")]
 async fn bind_tor(net: &Net, tweak: impl FnOnce(Builder) -> Builder) -> Result<Endpoint> {
     use iroh_tor_transport::TorCustomTransport;
-    let port = net.tor_control_port.unwrap_or(TOR_CONTROL_PORT);
+    let tor = tor_client(net).await?;
     let key = iroh::SecretKey::generate();
     let transport = TorCustomTransport::builder()
-        .control_port(port)
-        .build(key.clone())
+        .build(tor, key.clone())
         .await
-        .map_err(|e| anyhow!("{}\n({e})", tor_setup_help(port)))?;
-    let endpoint =
-        tweak(Endpoint::builder(transport.preset()).secret_key(key).transport_config(transport_config())).bind().await?;
-    // The transport owns the control connection, and the onion service lives as long as it does;
-    // the endpoint doesn't keep it.
-    // shortcut: kept for the process's life (one per Anonymous bind); tie it to the endpoint if rebinding gets frequent.
-    std::mem::forget(transport);
-    Ok(endpoint)
+        .map_err(|e| anyhow!("couldn't start the onion service: {e}. Nothing was sent."))?;
+    // The endpoint keeps the transport, and so its onion service, for as long as it lives.
+    Ok(tweak(Endpoint::builder(transport.preset()).secret_key(key).transport_config(transport_config())).bind().await?)
 }
 
 #[cfg(not(feature = "tor"))]

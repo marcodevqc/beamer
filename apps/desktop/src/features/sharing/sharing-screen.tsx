@@ -49,7 +49,7 @@ export function SharingScreen({ what, mode, net, keepByDefault, stripMetadata, o
     // What the history entry needs when the share ends; the cleanup would only see the first render's state.
     const ended: { started: boolean; done: number; error: string | null } = { started: false, done: 0, error: null };
     // Initial value only; the switch changes it on the live share afterwards.
-    startShare(what, keepByDefault, mode, { relay: net.relay, torPort: net.torPort }, stripMetadata, (a) => {
+    startShare(what, keepByDefault, mode, { relay: net.relay }, stripMetadata, (a) => {
       if (!live) return;
       ended.done = a.done;
       setActivity(a);

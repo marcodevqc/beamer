@@ -37,7 +37,7 @@ Chosen by the sender for each share. The receiver reads the mode from the ticket
 |---|---|---|
 | **Fast** (default) | The receiver, the relay if one is needed, and the local network (Beamer announces itself by mDNS so two computers on the same network find each other without a relay) | Direct when possible |
 | **Private** | The relay only. The ticket carries no IP addresses, and data always goes through the relay. | Whatever the relay carries |
-| **Anonymous** | Nobody: both sides go through Tor (needs the `tor` daemon) | Slow (about 1 MB/s measured on localhost) |
+| **Anonymous** | Nobody: both sides go through Tor, built into Beamer | Slow (0.27 MB/s measured across the Tor network) |
 
 - Every connection uses QUIC with TLS 1.3 and the **post-quantum hybrid key exchange X25519MLKEM768**. Endpoints are authenticated with Ed25519. Beamer adds no cryptography of its own.
 - Both screens show a short **fingerprint** of the sender's key (`6IZQ-IB23-F65C-UWTP`). Compare it by voice or chat to be sure the ticket is theirs.
@@ -118,7 +118,7 @@ The ticket is shortened above. `send` prints only the ticket on stdout and every
 
 Download the CLI or the desktop app for Linux (`.deb`, `.rpm`, `.AppImage`), Windows (`.msi`, setup `.exe`) or macOS (universal `.dmg` for Apple Silicon and Intel) from [Releases](https://github.com/marcodevqc/beamer/releases), and check it against `SHA256SUMS`. The installers add Beamer to "Open with" on Linux and macOS, and a right-click "Send with Beamer" on Windows (setup `.exe` only); the files open on the Send panel of the running app. From v0.1.4 on, the desktop app asks GitHub for a newer release at start (Settings can turn this off) and offers it; it installs only on your click and only if it carries Beamer's update signature.
 
-Android (from v0.1.5): `beamer-…-android-arm64.apk` on the same Releases page; allow "Install unknown apps" for your browser or file manager once. It sends and receives like the desktop app, with three differences: picked files are copied into the app's cache before sending (Android only hands out file streams), received files go to `Download/Beamer`, and there is no Anonymous mode (no Tor daemon on a phone). Updates come as a new APK; the app doesn't check for them.
+Android (from v0.1.5): `beamer-…-android-arm64.apk` on the same Releases page; allow "Install unknown apps" for your browser or file manager once. It sends and receives like the desktop app, with three differences: picked files are copied into the app's cache before sending (Android only hands out file streams), received files go to `Download/Beamer`, and there is no Anonymous mode yet (built-in Tor isn't tested on Android). Updates come as a new APK; the app doesn't check for them.
 
 The builds aren't signed with a developer certificate yet:
 - **Windows:** SmartScreen warns before the first run.
@@ -141,7 +141,7 @@ pnpm install
 pnpm tauri dev      # or: pnpm tauri build
 ```
 
-For Anonymous mode, both computers run the `tor` daemon with a control port: `tor --ControlPort 9051 --CookieAuthentication 0`. That control port has no password, so keep it bound to localhost, which is tor's default.
+Anonymous mode needs nothing installed: Tor ([arti](https://gitlab.torproject.org/tpo/core/arti)) runs inside Beamer. The first Anonymous share after starting the app waits for Tor to connect; Tor's directory cache is kept between runs, onion keys are not written to disk. The receiver sees its own three relays (guard, middle, rendezvous); the sender's half stays hidden, by design.
 
 ## Benchmark
 

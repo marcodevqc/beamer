@@ -117,6 +117,22 @@ body { background: var(--color-paper); color: var(--color-ink-2); }
 .readouts .readout[data-lit="true"] dd { color: var(--color-accent); }
 .readouts--stack { grid-template-columns: minmax(0, 1fr); border-top: 0; }
 .readouts--stack .readout, .readouts--stack .readout + .readout { padding: var(--space-md) 0; border-left: 0; border-top: var(--rule-hair) solid var(--color-rule); }
+
+/* Tor circuit: a route line with a stop per relay; the part Tor hides is dashed. */
+.circuit { margin: var(--space-md) 0 0; }
+.circuit ol { margin: var(--space-xs) 0 0; padding: 0; list-style: none; }
+.circuit li { position: relative; display: grid; grid-template-columns: minmax(0, 6.5rem) minmax(0, 1fr) auto; column-gap: var(--space-sm); align-items: baseline; padding: var(--space-2xs) 0 var(--space-2xs) var(--space-lg); font-size: var(--text-sm); }
+.circuit li::before { content: ""; position: absolute; left: 5px; top: 0; bottom: 0; border-left: var(--rule-hair) solid var(--color-muted-2); }
+.circuit li:first-child::before { top: 50%; }
+.circuit li:last-child::before { bottom: 50%; }
+.circuit li::after { content: ""; position: absolute; left: 1px; top: calc(50% - 4px); width: 9px; height: 9px; box-sizing: border-box; border: var(--rule-hair) solid var(--color-ink-2); background: var(--color-rule-2); }
+.circuit .circuit-end::after { border-color: var(--color-accent); background: var(--color-accent); }
+.circuit .circuit-hidden::before { border-left-style: dashed; }
+.circuit .circuit-hidden::after { border-style: dashed; border-color: var(--color-muted-2); background: transparent; }
+.circuit-role { color: var(--color-muted); }
+.circuit-name { overflow: hidden; color: var(--color-ink); text-overflow: ellipsis; white-space: nowrap; }
+.circuit-hidden .circuit-name { color: var(--color-muted); font-style: italic; }
+.circuit-fp { font: 400 var(--text-xs)/1 var(--font-outlier); color: var(--color-muted); }
 .file-now { overflow: hidden; font-family: var(--font-outlier); text-overflow: ellipsis; white-space: nowrap; }
 .notice { padding: var(--space-sm) var(--space-md); border: var(--rule-hair) solid var(--color-accent-2); background: color-mix(in oklab, var(--color-paper) 88%, var(--color-accent-2)); color: var(--color-ink); font-size: var(--text-sm); }
 

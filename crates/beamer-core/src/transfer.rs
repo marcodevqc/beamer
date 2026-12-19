@@ -390,6 +390,28 @@ pub struct PathInfo {
     /// `ip:port` or the relay URL.
     pub remote: String,
     pub rtt: Duration,
+    /// Tor only: the relays of our half of the circuit (guard first); the other side's half is hidden from us.
+    pub circuit: Vec<TorRelay>,
+}
+
+/// One Tor relay, as the consensus names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TorRelay {
+    /// Empty when our copy of the consensus doesn't list it.
+    pub nickname: String,
+    /// `$` and the hex RSA identity, as Tor Metrics shows it.
+    pub fingerprint: String,
+}
+
+#[cfg(feature = "tor")]
+fn tor_circuit(peer: iroh::EndpointId) -> Vec<TorRelay> {
+    let hops = iroh_tor_transport::circuit_to(peer).unwrap_or_default();
+    hops.into_iter().map(|h| TorRelay { nickname: h.nickname, fingerprint: h.fingerprint }).collect()
+}
+
+#[cfg(not(feature = "tor"))]
+fn tor_circuit(_: iroh::EndpointId) -> Vec<TorRelay> {
+    Vec::new()
 }
 
 /// What `accept` reports while it runs.
@@ -406,12 +428,16 @@ pub enum Event {
 pub const DIRECT_TIMEOUT: Duration = Duration::from_secs(30);
 
 fn selected_path(conn: &Connection) -> Option<PathInfo> {
-    conn.paths().iter().find(|p| p.is_selected()).map(|p| PathInfo {
-        direct: p.is_ip(),
-        tor: matches!(p.remote_addr(), TransportAddr::Custom(_)),
-        ipv6: matches!(p.remote_addr(), TransportAddr::Ip(a) if a.is_ipv6()),
-        remote: p.remote_addr().to_string(),
-        rtt: p.rtt(),
+    conn.paths().iter().find(|p| p.is_selected()).map(|p| {
+        let tor = matches!(p.remote_addr(), TransportAddr::Custom(_));
+        PathInfo {
+            direct: p.is_ip(),
+            tor,
+            ipv6: matches!(p.remote_addr(), TransportAddr::Ip(a) if a.is_ipv6()),
+            remote: p.remote_addr().to_string(),
+            rtt: p.rtt(),
+            circuit: if tor { tor_circuit(conn.remote_id()) } else { Vec::new() },
+        }
     })
 }
 

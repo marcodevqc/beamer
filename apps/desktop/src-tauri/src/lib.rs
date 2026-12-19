@@ -49,8 +49,15 @@ struct FileView {
 #[serde(rename_all = "camelCase", rename_all_fields = "camelCase", tag = "event", content = "data")]
 enum TransferEvent {
     Progress { bytes: u64, total: u64 },
-    Path { direct: bool, tor: bool, ipv6: bool, remote: String, rtt_ms: u64 },
+    Path { direct: bool, tor: bool, ipv6: bool, remote: String, rtt_ms: u64, circuit: Vec<RelayView> },
     Paused,
+}
+
+/// One Tor relay on our half of the circuit.
+#[derive(Clone, Serialize)]
+struct RelayView {
+    nickname: String,
+    fingerprint: String,
 }
 
 #[derive(Serialize)]
@@ -85,14 +92,14 @@ fn err(e: impl std::fmt::Display) -> String {
 #[serde(rename_all = "camelCase")]
 struct NetSettings {
     relay: Option<String>,
-    tor_port: Option<u16>,
 }
 
 impl NetSettings {
     /// The relay URL is checked here too; the page's check is only a hint.
-    fn net(self, mode: Mode) -> Result<Net, String> {
+    fn net(self, mode: Mode, app: &AppHandle) -> Result<Net, String> {
         let relay = self.relay.filter(|r| !r.trim().is_empty()).map(|r| net::parse_relay(&r)).transpose().map_err(err)?;
-        Ok(Net { mode, relay, tor_control_port: self.tor_port, announce: false })
+        let tor_dir = Some(app.path().app_local_data_dir().map_err(err)?.join("tor"));
+        Ok(Net { mode, relay, tor_dir, announce: false })
     }
 }
 
@@ -125,7 +132,7 @@ async fn start_share(
     settings: NetSettings,
     on_activity: Channel<Activity>,
 ) -> Result<ShareInfo, String> {
-    let net = settings.net(mode)?;
+    let net = settings.net(mode, &app)?;
     // shortcut: hashing holds the lock, so Stop waits until it ends; add cancellation if 500 GB prep feels stuck.
     let mut engine = engine.lock().await;
     engine.share = None;
@@ -203,6 +210,7 @@ async fn stop_share(engine: State<'_, Mutex<Engine>>) -> Result<(), String> {
 /// Connects and reads the offer (names, verified sizes); no file data is fetched (R10).
 #[tauri::command]
 async fn fetch_offer(
+    app: AppHandle,
     engine: State<'_, Mutex<Engine>>,
     ticket: String,
     direct_only: bool,
@@ -210,7 +218,7 @@ async fn fetch_offer(
 ) -> Result<OfferView, String> {
     let ticket = transfer::parse_ticket(&ticket).map_err(err)?;
     // The receiver goes the way the sender chose: a Private or Anonymous ticket is never fetched directly.
-    let net = settings.net(Mode::of(ticket.addr()))?;
+    let net = settings.net(Mode::of(ticket.addr()), &app)?;
     let (receiver, started_gen) = {
         let mut engine = engine.lock().await;
         if engine.receiver.as_ref().is_none_or(|(had, _)| *had != net) {
@@ -295,7 +303,14 @@ async fn accept_offer(engine: State<'_, Mutex<Engine>>, dest: PathBuf, on_clash:
                         sent = Some(Instant::now());
                         TransferEvent::Progress { bytes: p.bytes, total: p.total }
                     }
-                    Event::Path(p) => TransferEvent::Path { direct: p.direct, tor: p.tor, ipv6: p.ipv6, remote: p.remote, rtt_ms: p.rtt.as_millis() as u64 },
+                    Event::Path(p) => TransferEvent::Path {
+                        direct: p.direct,
+                        tor: p.tor,
+                        ipv6: p.ipv6,
+                        remote: p.remote,
+                        rtt_ms: p.rtt.as_millis() as u64,
+                        circuit: p.circuit.into_iter().map(|r| RelayView { nickname: r.nickname, fingerprint: r.fingerprint }).collect(),
+                    },
                     Event::Paused => TransferEvent::Paused,
                 };
                 on_event.send(out).ok();

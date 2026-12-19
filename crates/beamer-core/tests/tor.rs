@@ -1,5 +1,5 @@
-//! T19: Anonymous mode, both sides through Tor onion services. Needs a running `tor` with
-//! `--ControlPort 9051 --CookieAuthentication 0` (and SOCKS on 9050), and the `tor` feature:
+//! T19/T32: Anonymous mode, both sides through Tor onion services, Tor in-process (arti). Needs the
+//! internet (it bootstraps into the real Tor network) and the `tor` feature:
 //!   cargo test -p beamer-core --features tor --test tor -- --ignored --nocapture
 #![cfg(feature = "tor")]
 
@@ -37,11 +37,4 @@ async fn anonymous_transfer_through_tor() {
     assert!(!direct);
     assert_eq!(std::fs::read(dest.join("a.bin")).unwrap(), data);
     eprintln!("tor: offer in {offer_took:.1?}, {size} B in {took:.1} s = {:.2} MB/s", size as f64 / took / 1e6);
-}
-
-#[tokio::test]
-async fn no_tor_daemon_gives_setup_help_and_no_fallback() {
-    let net = Net { mode: Mode::Anonymous, tor_control_port: Some(1), ..Net::default() };
-    let err = net::bind(&net).await.unwrap_err().to_string();
-    assert!(err.contains("needs the Tor daemon") && err.contains("127.0.0.1:1"), "{err}");
 }

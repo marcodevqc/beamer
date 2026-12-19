@@ -43,7 +43,7 @@ enum Command {
         #[arg(long)]
         strip_metadata: bool,
         /// fast: direct, relay fallback. private: always through the relay, your IP stays out of the
-        /// ticket. anonymous: through Tor on both sides (slow; needs the tor daemon).
+        /// ticket. anonymous: through Tor on both sides (slow; Tor is built in).
         #[arg(long, default_value = "fast", value_parser = parse_mode)]
         mode: Mode,
         #[command(flatten)]
@@ -80,14 +80,11 @@ struct NetArgs {
     /// Your own relay (https://…) instead of the public n0 relays.
     #[arg(long, value_parser = |s: &str| net::parse_relay(s).map_err(|e| e.to_string()))]
     relay: Option<RelayUrl>,
-    /// The tor daemon's control port, for anonymous mode.
-    #[arg(long, default_value_t = net::TOR_CONTROL_PORT)]
-    tor_control_port: u16,
 }
 
 impl NetArgs {
     fn net(self, mode: Mode) -> Net {
-        Net { mode, relay: self.relay, tor_control_port: Some(self.tor_control_port), announce: false }
+        Net { mode, relay: self.relay, tor_dir: None, announce: false }
     }
 }
 
@@ -119,7 +116,7 @@ fn describe(mode: Mode) -> &'static str {
     match mode {
         Mode::Fast => "Fast: direct when possible, relay fallback. Anyone with the ticket sees the sender's IP; the two computers see each other's.",
         Mode::Private => "Private: always through the relay. The receiver never learns the sender's IP; the relay sees both.",
-        Mode::Anonymous => "Anonymous, through Tor. Neither computer nor any relay learns either IP. Slow: about 1 MB/s at best.",
+        Mode::Anonymous => "Anonymous, through Tor. Neither computer nor any relay learns either IP. Slow: 0.27 MB/s in our test across the Tor network.",
     }
 }
 
@@ -377,11 +374,12 @@ struct Bar {
     total: u64,
     path: Option<PathInfo>,
     paused: bool,
+    circuit_shown: bool,
 }
 
 impl Bar {
     fn new() -> Self {
-        Self { started: Instant::now(), drawn: None, first: None, bytes: 0, total: 0, path: None, paused: false }
+        Self { started: Instant::now(), drawn: None, first: None, bytes: 0, total: 0, path: None, paused: false, circuit_shown: false }
     }
 
     fn update(&mut self, event: Event) {
@@ -390,7 +388,14 @@ impl Bar {
                 self.first.get_or_insert(p.bytes);
                 (self.bytes, self.total, self.paused) = (p.bytes, p.total, false);
             }
-            Event::Path(p) => self.path = Some(p),
+            Event::Path(p) => {
+                if !self.circuit_shown && !p.circuit.is_empty() {
+                    self.circuit_shown = true;
+                    let hops: Vec<String> = p.circuit.iter().map(|r| format!("{} {}", r.nickname, r.fingerprint)).collect();
+                    eprintln!("\r\x1b[2KTor circuit, our half: you -> {} -> (sender's half, hidden) -> sender", hops.join(" -> "));
+                }
+                self.path = Some(p)
+            }
             Event::Paused => self.paused = true,
         }
         if self.drawn.is_none_or(|t| t.elapsed() >= Duration::from_millis(200)) {

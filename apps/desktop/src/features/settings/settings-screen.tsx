@@ -1,6 +1,6 @@
 import { useId, useState } from "react";
 import { onAndroid } from "../../lib/engine";
-import { isPort, relayProblem, type Settings } from "../../lib/settings";
+import { relayProblem, type Settings } from "../../lib/settings";
 import { ModePicker } from "../privacy/mode-picker";
 
 type Props = { settings: Settings; onChange: (s: Settings) => void; onClose: () => void };
@@ -9,17 +9,11 @@ export function SettingsScreen({ settings, onChange, onClose }: Props) {
   const id = useId();
   // Typed text is kept here; only a valid address (or none) reaches the saved settings.
   const [relay, setRelay] = useState(settings.relay);
-  const [port, setPort] = useState(String(settings.torPort));
   const relayError = relayProblem(relay);
-  const portError = isPort(Number(port)) ? null : "A port is a number from 1 to 65535";
 
   const changeRelay = (text: string) => {
     setRelay(text);
     if (!relayProblem(text)) onChange({ ...settings, relay: text.trim() });
-  };
-  const changePort = (text: string) => {
-    setPort(text);
-    if (isPort(Number(text))) onChange({ ...settings, torPort: Number(text) });
   };
 
   return (
@@ -27,7 +21,7 @@ export function SettingsScreen({ settings, onChange, onClose }: Props) {
       <section className="panel" aria-labelledby="settings-title">
         <div className="panel-head">
           <h2 id="settings-title">Settings</h2>
-          <button type="button" className="btn btn--primary" onClick={onClose} disabled={!!relayError || !!portError}>Done</button>
+          <button type="button" className="btn btn--primary" onClick={onClose} disabled={!!relayError}>Done</button>
         </div>
 
         <ModePicker legend="Default sending mode" value={settings.mode} onChange={(mode) => onChange({ ...settings, mode })} />
@@ -111,23 +105,6 @@ export function SettingsScreen({ settings, onChange, onClose }: Props) {
           </p>
         </div>
 
-        {!onAndroid && <div className="field field--setting">
-          <label htmlFor={`${id}-tor`}>Tor control port</label>
-          <input
-            id={`${id}-tor`}
-            className="text-input"
-            inputMode="numeric"
-            value={port}
-            onChange={(e) => changePort(e.target.value.trim())}
-            spellCheck={false}
-            autoComplete="off"
-            aria-invalid={!!portError}
-            aria-describedby={`${id}-tor-help`}
-          />
-          <p id={`${id}-tor-help`} className="helper" role={portError ? "alert" : undefined}>
-            {portError ?? "For Anonymous mode. The Tor daemon’s default is 9051."}
-          </p>
-        </div>}
       </section>
     </main>
   );

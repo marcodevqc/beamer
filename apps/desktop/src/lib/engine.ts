@@ -43,7 +43,7 @@ export async function pickPaths(kind: "files" | "folder"): Promise<string[]> {
 }
 
 export const inApp = isTauri;
-/** Android: no folder pickers (they return folder URIs the engine can't walk) and no Tor daemon. */
+/** Android: no folder pickers (they return folder URIs the engine can't walk) and no Anonymous mode (not tested there yet). */
 export const onAndroid = /Android/i.test(navigator.userAgent);
 
 /** T29: files the app was opened with ("Open with", "Send with Beamer", the command line), now and on every
@@ -60,8 +60,8 @@ export interface Skipped { path: string; reason: string }
 export interface ShareInfo { ticket: string; skipped: Skipped[]; mode: Mode; fingerprint: string }
 /** connected: a receiver is reading the offer or downloading right now; done: receivers that finished. */
 export interface Activity { connected: boolean; done: number }
-/** Settings that pick the network: own relay ("" = n0) and the tor control port. */
-export interface NetSettings { relay: string; torPort: number }
+/** Settings that pick the network: own relay ("" = n0). */
+export interface NetSettings { relay: string }
 
 /** What a share carries: files and folders, or a text message (≤ MAX_TEXT_BYTES, read with the offer). */
 export type What = { kind: "files"; paths: string[]; exclude: string[] } | { kind: "text"; text: string };
@@ -102,7 +102,10 @@ export interface Offer {
   total: number;
   spaceNeeded: number;
 }
-export interface PathInfo { direct: boolean; tor: boolean; ipv6: boolean; remote: string; rttMs: number }
+/** One Tor relay: nickname from the consensus ("" if unlisted), fingerprint as `$` + hex. */
+export interface TorRelay { nickname: string; fingerprint: string }
+/** circuit: Tor only, our half of it, guard first; the other side's half is hidden from us. */
+export interface PathInfo { direct: boolean; tor: boolean; ipv6: boolean; remote: string; rttMs: number; circuit: TorRelay[] }
 export type TransferEvent =
   | { event: "progress"; data: { bytes: number; total: number } }
   | { event: "path"; data: PathInfo }
@@ -183,7 +186,7 @@ async function sampleOffer(): Promise<Offer> {
 
 async function sampleTransfer(onEvent: (e: TransferEvent) => void): Promise<Received> {
   const offer = await sampleOffer();
-  onEvent({ event: "path", data: { direct: false, tor: false, ipv6: false, remote: "relay", rttMs: 41 } });
+  onEvent({ event: "path", data: { direct: false, tor: false, ipv6: false, remote: "relay", rttMs: 41, circuit: [] } });
   let bytes = 0;
   return new Promise((resolve) => {
     const t = setInterval(() => {
