@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { History, Settings as SettingsIcon } from "lucide-react";
-import { getNetworkStatus, inApp, type NetworkStatus, type What } from "./lib/engine";
+import { getNetworkStatus, inApp, onAndroid, type NetworkStatus, type What } from "./lib/engine";
 import { loadSettings, saveSettings, type Mode, type Settings } from "./lib/settings";
 import { SendPanel } from "./features/home/send-panel";
 import { ReceivePanel } from "./features/home/receive-panel";
@@ -68,7 +68,7 @@ export default function App() {
           )}
         </div>
       </header>
-      <UpdateBar enabled={settings.checkUpdates} idle={home && !showSettings && !showHistory} />
+      <UpdateBar enabled={settings.checkUpdates && !onAndroid} idle={home && !showSettings && !showHistory} />
 
       {sharing ? (
         <SharingScreen {...sharing} net={settings} keepByDefault={settings.keepSharing} stripMetadata={settings.stripMetadata} onClose={() => setSharing(null)} />

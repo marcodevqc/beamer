@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, Copy, FolderOpen } from "lucide-react";
 import {
-  MODE_LABEL, acceptOffer, cancelReceive, defaultDestination, existingFiles, fetchOffer, freeSpace, human, leaveReceive, pickPaths, takeText,
+  MODE_LABEL, acceptOffer, cancelReceive, defaultDestination, existingFiles, fetchOffer, freeSpace, human, leaveReceive, onAndroid, pickPaths, takeText,
   type NetSettings, type Offer, type OnClash, type PathInfo, type Received,
 } from "../../lib/engine";
 import { addHistory } from "../../lib/history";
@@ -280,11 +280,13 @@ function OfferScreen({ offer, onAccept, onDecline }: { offer: Offer; onAccept: (
         <div className="field">
           <span className="field-label" id={`${id}-dest`}>Save to</span>
           <output className="ticket-text" aria-labelledby={`${id}-dest`}>{dest ?? "…"}</output>
-          <div>
-            <button type="button" className="btn" onClick={choose}>
-              <FolderOpen size={16} aria-hidden="true" /> Choose folder
-            </button>
-          </div>
+          {!onAndroid && (
+            <div>
+              <button type="button" className="btn" onClick={choose}>
+                <FolderOpen size={16} aria-hidden="true" /> Choose folder
+              </button>
+            </div>
+          )}
           <p className="helper" role={problem || (free !== null && !fits) ? "alert" : undefined}>
             {problem ??
               (free === null

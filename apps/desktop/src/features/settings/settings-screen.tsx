@@ -1,4 +1,5 @@
 import { useId, useState } from "react";
+import { onAndroid } from "../../lib/engine";
 import { isPort, relayProblem, type Settings } from "../../lib/settings";
 import { ModePicker } from "../privacy/mode-picker";
 
@@ -74,7 +75,8 @@ export function SettingsScreen({ settings, onChange, onClose }: Props) {
           </span>
         </label>
 
-        <label className="switch">
+        {/* Android: updates come with a new APK. */}
+        {!onAndroid && <label className="switch">
           <input
             type="checkbox"
             role="switch"
@@ -87,7 +89,7 @@ export function SettingsScreen({ settings, onChange, onClose }: Props) {
               Asks GitHub for the latest release, so GitHub sees your IP address. Nothing installs until you choose it, and only a release signed with Beamer’s key.
             </span>
           </span>
-        </label>
+        </label>}
 
         <div className="field field--setting">
           <label htmlFor={`${id}-relay`}>Your own relay</label>
@@ -109,7 +111,7 @@ export function SettingsScreen({ settings, onChange, onClose }: Props) {
           </p>
         </div>
 
-        <div className="field field--setting">
+        {!onAndroid && <div className="field field--setting">
           <label htmlFor={`${id}-tor`}>Tor control port</label>
           <input
             id={`${id}-tor`}
@@ -125,7 +127,7 @@ export function SettingsScreen({ settings, onChange, onClose }: Props) {
           <p id={`${id}-tor-help`} className="helper" role={portError ? "alert" : undefined}>
             {portError ?? "For Anonymous mode. The Tor daemon’s default is 9051."}
           </p>
-        </div>
+        </div>}
       </section>
     </main>
   );

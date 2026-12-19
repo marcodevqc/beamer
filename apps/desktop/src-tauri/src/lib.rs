@@ -240,6 +240,28 @@ async fn fetch_offer(
     Ok(view)
 }
 
+/// Android: turns picked content:// URIs into files the core can read (elsewhere the paths pass through).
+#[tauri::command]
+async fn local_paths(app: AppHandle, paths: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
+    #[cfg(target_os = "android")]
+    return android::local_copies(&app, paths).await;
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = app;
+        Ok(paths)
+    }
+}
+
+/// Where received files go unless the user picks a folder.
+#[tauri::command]
+fn default_destination(app: AppHandle) -> Result<PathBuf, String> {
+    #[cfg(target_os = "android")]
+    if let Some(dir) = android::public_downloads() {
+        return Ok(dir);
+    }
+    app.path().download_dir().map_err(err)
+}
+
 #[tauri::command]
 fn free_space(dest: PathBuf) -> Result<u64, String> {
     transfer::available_space(&dest).map_err(err)
@@ -349,8 +371,11 @@ fn take_launch_paths(launch: State<'_, Launch>) -> Vec<PathBuf> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let cwd = std::env::current_dir().unwrap_or_default();
+    #[cfg_attr(mobile, allow(unused_mut))]
     let mut builder = tauri::Builder::default();
+    // Desktop only: phones have no second launches, and Android updates come from the APK.
     // `pnpm second` (BEAMER_SECOND=1) runs a second window on purpose, to send between two on one machine.
+    #[cfg(desktop)]
     if std::env::var_os("BEAMER_SECOND").is_none() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, args, cwd| {
             if let Some(window) = app.get_webview_window("main") {
@@ -360,13 +385,19 @@ pub fn run() {
             queue_paths(app, launch_paths(args, Path::new(&cwd)));
         }));
     }
+    #[cfg(desktop)]
+    {
+        builder = builder.plugin(tauri_plugin_updater::Builder::new().build()).plugin(tauri_plugin_process::init());
+    }
+    #[cfg(target_os = "android")]
+    {
+        builder = builder.plugin(tauri_plugin_fs::init());
+    }
     builder
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_updater::Builder::new().build())
-        .plugin(tauri_plugin_process::init())
         .manage(Mutex::new(Engine::default()))
         .manage(Launch(std::sync::Mutex::new(launch_paths(std::env::args(), &cwd))))
-        .invoke_handler(tauri::generate_handler![start_share, set_keep_sharing, set_expiry, stop_share, fetch_offer, free_space, existing_files, accept_offer, take_text, cancel_receive, leave_receive, take_launch_paths])
+        .invoke_handler(tauri::generate_handler![start_share, set_keep_sharing, set_expiry, stop_share, fetch_offer, free_space, existing_files, accept_offer, take_text, cancel_receive, leave_receive, take_launch_paths, default_destination, local_paths])
         .build(tauri::generate_context!())
         .expect("error while building Beamer")
         .run(|app, event| {
@@ -382,6 +413,70 @@ pub fn run() {
                 std::fs::remove_dir_all(dir).ok();
             }
         });
+}
+
+/// Android: the picker hands out content:// URIs and phones have one shared Download folder.
+#[cfg(target_os = "android")]
+mod android {
+    use std::path::{Path, PathBuf};
+    use tauri::AppHandle;
+    use tauri_plugin_fs::{FilePath, FsExt, OpenOptions};
+
+    /// `Download/Beamer` on the phone's shared storage, where the Files app shows it.
+    // shortcut: the primary user's storage only; a work profile (/storage/emulated/10) falls back to app storage.
+    pub fn public_downloads() -> Option<PathBuf> {
+        let dir = PathBuf::from("/storage/emulated/0/Download/Beamer");
+        std::fs::create_dir_all(&dir).ok().map(|()| dir)
+    }
+
+    /// Copies each picked content:// file into the app cache under its own name, so the core reads a path.
+    // shortcut: copies (the phone needs room for a second copy) instead of reading in place; the copies go
+    // when the app's cache is cleared or the app exits.
+    pub async fn local_copies(app: &AppHandle, picked: Vec<PathBuf>) -> Result<Vec<PathBuf>, String> {
+        let dir = super::store_dir(app)?.join(format!("picked-{}", std::time::SystemTime::UNIX_EPOCH.elapsed().unwrap_or_default().as_nanos()));
+        let app = app.clone();
+        tauri::async_runtime::spawn_blocking(move || {
+            std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            let mut out = Vec::new();
+            for (i, p) in picked.into_iter().enumerate() {
+                let Some(uri) = p.to_str().filter(|s| s.starts_with("content://")) else {
+                    out.push(p);
+                    continue;
+                };
+                let url: tauri::Url = uri.parse().map_err(|e| format!("{uri}: {e}"))?;
+                let mut src = app
+                    .fs()
+                    .open(FilePath::Url(url), OpenOptions::new().read(true).clone())
+                    .map_err(|e| format!("Can't open the picked file: {e}"))?;
+                let name = name_of(&src, uri, i);
+                let mut dest = dir.join(&name);
+                if dest.exists() {
+                    dest = dir.join(format!("{} {name}", i + 1));
+                }
+                let mut file = std::fs::File::create(&dest).map_err(|e| e.to_string())?;
+                std::io::copy(&mut src, &mut file).map_err(|e| format!("Copying {name}: {e}"))?;
+                out.push(dest);
+            }
+            Ok(out)
+        })
+        .await
+        .map_err(|e| e.to_string())?
+    }
+
+    /// The file's name: from the real path behind the descriptor, else the URI's last part, else "file N".
+    fn name_of(file: &std::fs::File, uri: &str, i: usize) -> String {
+        use std::os::fd::AsRawFd;
+        let real = std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).ok();
+        let from_link = real.as_deref().filter(|p| p.is_absolute() && p.starts_with("/storage")).and_then(Path::file_name).map(|n| n.to_string_lossy().into_owned());
+        from_link.or_else(|| name_from_uri(uri)).unwrap_or_else(|| format!("file {}", i + 1))
+    }
+
+    pub(super) fn name_from_uri(uri: &str) -> Option<String> {
+        let last = uri.rsplit('/').next()?;
+        let decoded = percent_encoding::percent_decode_str(last).decode_utf8_lossy();
+        let name = decoded.rsplit(['/', ':']).next()?.trim();
+        (!name.is_empty() && name != "." && name != "..").then(|| name.to_owned())
+    }
 }
 
 #[cfg(test)]

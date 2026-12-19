@@ -553,11 +553,13 @@ name = "beamer-desktop"
 version = "0.1.4"
 dependencies = [
  "beamer-core",
+ "percent-encoding",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
+ "tauri-plugin-fs",
  "tauri-plugin-process",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",

@@ -1,6 +1,5 @@
 import { Channel, invoke, isTauri } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { downloadDir } from "@tauri-apps/api/path";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { Mode } from "./settings";
 
@@ -38,10 +37,14 @@ export async function pickPaths(kind: "files" | "folder"): Promise<string[]> {
   if (!isTauri()) return [];
   const picked = await open({ multiple: kind === "files", directory: kind === "folder" });
   if (picked === null) return [];
-  return Array.isArray(picked) ? picked : [picked];
+  const list = Array.isArray(picked) ? picked : [picked];
+  // Android hands out content:// URIs: copy them in first, under their real names.
+  return onAndroid ? invoke<string[]>("local_paths", { paths: list }) : list;
 }
 
 export const inApp = isTauri;
+/** Android: no folder pickers (they return folder URIs the engine can't walk) and no Tor daemon. */
+export const onAndroid = /Android/i.test(navigator.userAgent);
 
 /** T29: files the app was opened with ("Open with", "Send with Beamer", the command line), now and on every
  * later launch. Returns the unsubscribe. */
@@ -118,7 +121,7 @@ export async function freeSpace(dest: string): Promise<number> {
 }
 
 export async function defaultDestination(): Promise<string> {
-  return inApp() ? downloadDir() : "/home/you/Downloads";
+  return inApp() ? invoke<string>("default_destination") : "/home/you/Downloads";
 }
 
 /** What to do with offered files already in the destination; "refuse" is only right when there are none. */

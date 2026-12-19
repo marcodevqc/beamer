@@ -1,7 +1,7 @@
 import { useEffect, useId, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { ArrowUpFromLine, FolderOpen, Files, MessageSquareText } from "lucide-react";
-import { MAX_TEXT_BYTES, human, inApp, onLaunchPaths, pickPaths, type What } from "../../lib/engine";
+import { MAX_TEXT_BYTES, human, inApp, onAndroid, onLaunchPaths, pickPaths, type What } from "../../lib/engine";
 import type { Mode } from "../../lib/settings";
 import { ModePicker, TorSpeedNotice } from "../privacy/mode-picker";
 
@@ -64,7 +64,7 @@ export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare
     <section className="panel" aria-labelledby="send-title">
       <div className="panel-head">
         <h2 id="send-title">Send</h2>
-        <p className="panel-note">Read in place, never copied</p>
+        <p className="panel-note">{onAndroid ? "Copied once, then sent" : "Read in place, never copied"}</p>
       </div>
 
       <div className="well" data-state={state}>
@@ -157,15 +157,17 @@ export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare
         ) : (
           <>
             <span className="well-mark" aria-hidden="true"><ArrowUpFromLine size={24} strokeWidth={1.5} /></span>
-            <p className="well-title">{dragging ? "Let go to add them" : "Drop files or a folder"}</p>
-            <p className="well-line">Any size. Encrypted end to end, straight to the other computer.</p>
+            <p className="well-title">{dragging ? "Let go to add them" : onAndroid ? "Send files" : "Drop files or a folder"}</p>
+            <p className="well-line">Any size. Encrypted end to end, straight to the other device.</p>
             <div className="flex flex-wrap justify-center gap-3">
               <button type="button" className="btn" onClick={() => choose("files")}>
                 <Files size={16} aria-hidden="true" /> Choose files
               </button>
-              <button type="button" className="btn" onClick={() => choose("folder")}>
-                <FolderOpen size={16} aria-hidden="true" /> Choose folder
-              </button>
+              {!onAndroid && (
+                <button type="button" className="btn" onClick={() => choose("folder")}>
+                  <FolderOpen size={16} aria-hidden="true" /> Choose folder
+                </button>
+              )}
               <button type="button" className="btn" onClick={() => setText("")}>
                 <MessageSquareText size={16} aria-hidden="true" /> Send text
               </button>

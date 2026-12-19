@@ -1,7 +1,7 @@
 name: Release
 
 # Push a tag that matches the workspace version, e.g. `git tag v0.1.0 && git push origin v0.1.0`.
-# Builds the CLI and the desktop app for Linux and Windows into a draft release,
+# Builds the CLI, the desktop app and the Android APK into a draft release,
 # then adds SHA256SUMS and publishes it once every build has passed.
 
 on:
@@ -145,9 +145,49 @@ jobs:
           # By id only: with tagName set, tauri-action looks the release up by tag, which can't find a draft.
           releaseId: ${{ needs.draft.outputs.release_id }}
 
+  android:
+    name: Android
+    needs: draft
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: aarch64-linux-android
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4
+        with:
+          version: 9
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24
+          cache: pnpm
+          cache-dependency-path: apps/desktop/pnpm-lock.yaml
+      - run: pnpm install --frozen-lockfile
+        working-directory: apps/desktop
+      - name: Signing key
+        env:
+          ANDROID_KEYSTORE: ${{ secrets.ANDROID_KEYSTORE }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+        run: |
+          echo "$ANDROID_KEYSTORE" | base64 -d > "$RUNNER_TEMP/beamer.jks"
+          printf 'keyAlias=beamer\npassword=%s\nstoreFile=%s\n' "$ANDROID_KEYSTORE_PASSWORD" "$RUNNER_TEMP/beamer.jks" \
+            > apps/desktop/src-tauri/gen/android/keystore.properties
+      # shortcut: arm64 only (every phone sold since ~2019); add armv7 if someone asks for an old phone.
+      - name: Build and upload
+        working-directory: apps/desktop
+        run: |
+          export JAVA_HOME="$JAVA_HOME_21_X64" NDK_HOME="$ANDROID_NDK_LATEST_HOME"
+          pnpm tauri android build --target aarch64 --apk
+          apk="beamer-$TAG-android-arm64.apk"
+          cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk "$apk"
+          # Fails the job if the keystore didn't apply (an unsigned APK won't install).
+          "$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner" verify "$apk"
+          gh release upload "$TAG" "$apk"
+
   publish:
     name: Checksums and publish
-    needs: [cli, desktop]
+    needs: [cli, desktop, android]
     runs-on: ubuntu-24.04
     steps:
       - name: SHA256SUMS

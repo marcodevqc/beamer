@@ -118,6 +118,8 @@ The ticket is shortened above. `send` prints only the ticket on stdout and every
 
 Download the CLI or the desktop app for Linux (`.deb`, `.rpm`, `.AppImage`), Windows (`.msi`, setup `.exe`) or macOS (universal `.dmg` for Apple Silicon and Intel) from [Releases](https://github.com/marcodevqc/beamer/releases), and check it against `SHA256SUMS`. The installers add Beamer to "Open with" on Linux and macOS, and a right-click "Send with Beamer" on Windows (setup `.exe` only); the files open on the Send panel of the running app. From v0.1.4 on, the desktop app asks GitHub for a newer release at start (Settings can turn this off) and offers it; it installs only on your click and only if it carries Beamer's update signature.
 
+Android (from v0.1.5): `beamer-…-android-arm64.apk` on the same Releases page; allow "Install unknown apps" for your browser or file manager once. It sends and receives like the desktop app, with three differences: picked files are copied into the app's cache before sending (Android only hands out file streams), received files go to `Download/Beamer`, and there is no Anonymous mode (no Tor daemon on a phone). Updates come as a new APK; the app doesn't check for them.
+
 The builds aren't signed with a developer certificate yet:
 - **Windows:** SmartScreen warns before the first run.
 - **macOS:** the app is blocked the first time. Open it once, then allow it under System Settings → Privacy & Security → Open Anyway. For the CLI, run `xattr -d com.apple.quarantine beamer` after unpacking.
