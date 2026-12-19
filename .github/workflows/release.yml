@@ -100,8 +100,17 @@ jobs:
       fail-fast: false
       matrix:
         include:
+          # .deb/.rpm use the system's WebKitGTK, so the oldest base keeps them installable widely.
           - os: ubuntu-22.04
+            args: --bundles deb,rpm
           - os: ubuntu-22.04-arm
+            args: --bundles deb,rpm
+          # The AppImage bundles its WebKitGTK: 22.04's froze on Wayland + NVIDIA (v0.1.4), a newer one ran
+          # 474 rounds clean on the same display. Needs glibc 2.39+ (Ubuntu 24.04, Fedora 40, Debian 13).
+          - os: ubuntu-24.04
+            args: --bundles appimage
+          - os: ubuntu-24.04-arm
+            args: --bundles appimage
           - os: windows-latest
           - os: windows-11-arm
           - os: macos-latest
