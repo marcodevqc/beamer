@@ -17,7 +17,7 @@
 
 Pick a folder, send the ticket, and the other side downloads it directly from your disk: a 500 GB folder works the same as a photo. If the connection drops, or either computer reboots, running the same ticket again picks up from the last verified chunk.
 
-Beamer is a Rust core with two front ends: a **CLI** and a **desktop app** (Tauri). It is built on [iroh](https://github.com/n0-computer/iroh) for QUIC connections, hole punching and relays, and [iroh-blobs](https://github.com/n0-computer/iroh-blobs) for BLAKE3-verified streaming.
+Beamer is a Rust core with three front ends: a **CLI**, a **desktop app** (Tauri) and an **Android app** (the same Tauri app). It is built on [iroh](https://github.com/n0-computer/iroh) for QUIC connections, hole punching and relays, and [iroh-blobs](https://github.com/n0-computer/iroh-blobs) for BLAKE3-verified streaming.
 
 ## Why Beamer
 
@@ -129,7 +129,7 @@ Or build from source with Rust 1.91 or newer:
 ```sh
 # CLI
 cargo install --locked --path crates/beamer-cli
-# without Anonymous mode (drops the experimental Tor transport):
+# without Anonymous mode (drops the built-in Tor transport and 19 MB):
 cargo install --locked --path crates/beamer-cli --no-default-features
 ```
 
@@ -189,16 +189,17 @@ sendme still hashes a single large file about 10% faster; both use iroh-blobs, a
 
 ## Status
 
-Beamer is **pre-release**. The core, CLI and desktop app work end to end, with integration tests for sending, resuming, hostile file lists, the direct-only gate, all three privacy modes and existing-file handling. Still to do: runs across real networks, code signing, and testing on a real Mac (macOS builds and tests pass in CI, but nobody has used the app on one yet). The plan is in [`docs/spec.md`](docs/spec.md) and [`docs/tickets/v1.md`](docs/tickets/v1.md); the design decisions are in [`docs/adr/`](docs/adr).
+Beamer is **pre-release**. The core, CLI, desktop and Android apps work end to end, with integration tests for sending, resuming, hostile file lists, the direct-only gate, all three privacy modes, LAN discovery and existing-file handling. Still to do: runs across real networks, code signing, and testing on a real Mac (macOS builds and tests pass in CI, but nobody has used the app on one yet). The plan is in [`docs/spec.md`](docs/spec.md) and [`docs/tickets/v1.md`](docs/tickets/v1.md); the design decisions are in [`docs/adr/`](docs/adr).
 
-Not planned for v1: short word codes (they need a rendezvous server), piping binary stdin, and LAN discovery.
+Not planned for v1: short word codes (they need a rendezvous server) and piping binary stdin.
 
 ## Project layout
 
 ```
 crates/beamer-core   the engine: sharing, offers, transfer, resume, privacy modes (no UI)
 crates/beamer-cli    the `beamer` command
-apps/desktop         Tauri v2 + React desktop app
+crates/iroh-tor-transport  built-in Tor (arti) transport for Anonymous mode
+apps/desktop         Tauri v2 + React app, desktop and Android
 docs/                spec, ADRs, tickets, glossary
 scripts/bench        benchmark against croc, magic-wormhole and sendme
 ```
