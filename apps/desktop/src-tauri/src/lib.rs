@@ -1,5 +1,6 @@
 //! Tauri commands over beamer-core. One share and one receive at a time (T11, T12).
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
@@ -8,6 +9,7 @@ use beamer_core::net::{self, Mode, Net};
 use beamer_core::transfer::{self, Event, Offer, OnClash, Receiver, Sender, Share, TorRelay, fingerprint};
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, RunEvent, State, ipc::Channel};
+use tauri_plugin_opener::OpenerExt;
 use tokio::sync::Mutex;
 use tokio::task::AbortHandle;
 
@@ -21,6 +23,8 @@ struct Engine {
     /// The last fetched offer and the receiver (with its direct-only setting) that read it.
     offer: Option<(Receiver, Offer)>,
     receiving: Option<AbortHandle>,
+    /// Where the last finished download went: the only folder `open_received` opens.
+    received: Option<PathBuf>,
     /// Bumped by `leave_receive`: an offer that arrives after the page left is dropped, not kept.
     receive_gen: u64,
 }
@@ -243,7 +247,7 @@ async fn fetch_offer(
         mode: offer.mode(),
         fingerprint: fingerprint(offer.ticket.addr().id),
         files: offer.files.iter().map(|f| FileView { name: f.name.clone(), size: f.size }).collect(),
-        empty_dirs: offer.dirs.iter().filter(|d| !offer.files.iter().any(|f| f.name.starts_with(&format!("{d}/")))).count(),
+        empty_dirs: empty_dirs(&offer.dirs, offer.files.iter().map(|f| f.name.as_str())),
         skipped: offer.skipped.clone(),
         text: offer.text.clone(),
         total: offer.total_size(),
@@ -256,6 +260,12 @@ async fn fetch_offer(
     }
     engine.offer = Some((receiver, offer));
     Ok(view)
+}
+
+/// Folders with no file anywhere below them. One pass: an offer can list a million files.
+fn empty_dirs<'a>(dirs: &[String], files: impl Iterator<Item = &'a str>) -> usize {
+    let full: HashSet<&str> = files.flat_map(|f| f.match_indices('/').map(|(i, _)| &f[..i])).collect();
+    dirs.iter().filter(|d| !full.contains(d.as_str())).count()
 }
 
 /// Android: turns picked content:// URIs into files the core can read (elsewhere the paths pass through).
@@ -299,6 +309,7 @@ async fn accept_offer(engine: State<'_, Mutex<Engine>>, dest: PathBuf, on_clash:
     let Some((receiver, offer)) = engine.lock().await.offer.clone() else {
         return Err("No offer to accept; open the ticket again.".into());
     };
+    let folder = dest.clone();
     let task = tokio::spawn(async move {
         let mut sent = None::<Instant>;
         receiver
@@ -329,12 +340,28 @@ async fn accept_offer(engine: State<'_, Mutex<Engine>>, dest: PathBuf, on_clash:
     });
     engine.lock().await.receiving = Some(task.abort_handle());
     let result = task.await;
-    engine.lock().await.receiving = None;
+    {
+        let mut engine = engine.lock().await;
+        engine.receiving = None;
+        if matches!(result, Ok(Ok(_))) {
+            engine.received = Some(folder);
+        }
+    }
     match result {
         Ok(r) => r.map(|r| ReceivedView { resumed: r.resumed, downloaded: r.downloaded }).map_err(err),
         Err(e) if e.is_cancelled() => Err("Stopped. Open the same ticket and folder again to resume.".into()),
         Err(e) => Err(err(e)),
     }
+}
+
+/// Shows the last finished download's folder in the file manager. Takes no path: the page can't open others.
+#[tauri::command]
+async fn open_received(app: AppHandle, engine: State<'_, Mutex<Engine>>) -> Result<(), String> {
+    let dir = engine.lock().await.received.clone().ok_or("Nothing received yet.")?;
+    if !dir.is_dir() {
+        return Err("That folder is gone.".into());
+    }
+    app.opener().open_path(dir.to_string_lossy(), None::<&str>).map_err(err)
 }
 
 /// A text offer's message is already on screen; this tells the sender it arrived (closing a one-time share).
@@ -393,6 +420,25 @@ fn take_launch_paths(launch: State<'_, Launch>) -> Vec<PathBuf> {
     std::mem::take(&mut *launch.0.lock().unwrap_or_else(|e| e.into_inner()))
 }
 
+/// Closing normally takes about 0.1 s. If the window system, the webview or a stalled disk blocks it, end the
+/// process anyway instead of leaving a frozen window. Verified data of a running download is already on disk.
+#[cfg(desktop)]
+fn exit_even_if_stuck(app: AppHandle) {
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(3));
+        // On its own thread: the disk may be what is stuck.
+        std::thread::spawn(move || store_dir(&app).map(std::fs::remove_dir_all));
+        std::thread::sleep(Duration::from_millis(500));
+        // `_exit`, not `exit`: exit handlers (GPU driver, GTK) can be what hangs.
+        #[cfg(unix)]
+        unsafe {
+            libc::_exit(0)
+        }
+        #[cfg(not(unix))]
+        std::process::exit(0)
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let cwd = std::env::current_dir().unwrap_or_default();
@@ -420,9 +466,10 @@ pub fn run() {
     }
     builder
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
         .manage(Mutex::new(Engine::default()))
         .manage(Launch(std::sync::Mutex::new(launch_paths(std::env::args(), &cwd))))
-        .invoke_handler(tauri::generate_handler![start_share, set_keep_sharing, set_expiry, stop_share, fetch_offer, free_space, existing_files, accept_offer, take_text, cancel_receive, leave_receive, take_launch_paths, default_destination, local_paths])
+        .invoke_handler(tauri::generate_handler![start_share, set_keep_sharing, set_expiry, stop_share, fetch_offer, free_space, existing_files, accept_offer, take_text, open_received, cancel_receive, leave_receive, take_launch_paths, default_destination, local_paths])
         .build(tauri::generate_context!())
         .expect("error while building Beamer")
         .run(|app, event| {
@@ -430,6 +477,10 @@ pub fn run() {
             #[cfg(target_os = "macos")]
             if let RunEvent::Opened { urls } = &event {
                 queue_paths(app, urls.iter().filter_map(|u| u.to_file_path().ok()).collect());
+            }
+            #[cfg(desktop)]
+            if let RunEvent::WindowEvent { event: tauri::WindowEvent::CloseRequested { .. }, .. } = &event {
+                exit_even_if_stuck(app.clone());
             }
             if let RunEvent::Exit = event
                 && let Ok(dir) = store_dir(app)
@@ -506,7 +557,13 @@ mod android {
 
 #[cfg(test)]
 mod tests {
-    use super::launch_paths;
+    use super::{empty_dirs, launch_paths};
+
+    #[test]
+    fn empty_dirs_counts_only_folders_without_files_below() {
+        let dirs = ["a", "a/b", "a/empty", "ab"].map(String::from);
+        assert_eq!(empty_dirs(&dirs, ["a/b/c.txt", "top.txt"].into_iter()), 2);
+    }
 
     #[test]
     fn launch_paths_keeps_existing_paths_resolved_against_cwd() {

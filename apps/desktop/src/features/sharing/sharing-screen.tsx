@@ -2,10 +2,9 @@ import { useEffect, useId, useState } from "react";
 import { QRCodeSVG } from "qrcode.react";
 import { Check, Copy, Link2 } from "lucide-react";
 import { MODE_LABEL, setExpiry, setKeepSharing, startShare, stopShare, type Activity, type Mode, type NetSettings, type ShareInfo, type What } from "../../lib/engine";
+import { baseName, plural, timeLeft } from "../../lib/format";
 import { Circuit } from "../privacy/circuit";
 import { addHistory } from "../../lib/history";
-
-const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
 
 const HOUR = 3600;
 const EXPIRY: { secs: number | null; name: string }[] = [
@@ -14,14 +13,6 @@ const EXPIRY: { secs: number | null; name: string }[] = [
   { secs: 24 * HOUR, name: "1 day" },
   { secs: 7 * 24 * HOUR, name: "1 week" },
 ];
-
-/** Whole minutes, rounded up so it never reads 0 while still open. */
-function timeLeft(ms: number) {
-  const min = Math.ceil(ms / 60_000);
-  const [d, h, m] = [Math.floor(min / 1440), Math.floor((min % 1440) / 60), min % 60];
-  const parts = d ? [[d, "d"], [h, "h"]] : h ? [[h, "h"], [m, "min"]] : [[m, "min"]];
-  return parts.filter(([n]) => n).map(([n, u]) => `${n} ${u}`).join(" ");
-}
 
 type Props = { what: What; mode: Mode; net: NetSettings; keepByDefault: boolean; stripMetadata: boolean; onClose: () => void };
 
@@ -106,7 +97,7 @@ export function SharingScreen({ what, mode, net, keepByDefault, stripMetadata, o
         : expired
           ? { title: "Expired", line: "No new receivers. Anyone already downloading can finish." }
         : finished
-          ? { title: `${activity.done} ${activity.done === 1 ? "receiver" : "receivers"} finished`, line: "Still sharing: anyone with the ticket can download." }
+          ? { title: `${plural(activity.done, "receiver")} finished`, line: "Still sharing: anyone with the ticket can download." }
           : activity.connected
             ? { title: "Receiver connected", line: "They’re reading the offer or downloading." }
             : { title: "Waiting for the receiver", line: "Send them the ticket. File data stays here until they accept." };
@@ -142,7 +133,7 @@ export function SharingScreen({ what, mode, net, keepByDefault, stripMetadata, o
   };
 
   return (
-    <main className="split">
+    <main className={error ? "split settings" : "split"} tabIndex={-1}>
       <section className="panel" aria-labelledby={`${id}-title`}>
         <div className="panel-head">
           <h2 id={`${id}-title`} title={paths.join("\n") || undefined}>Sharing {label}</h2>
@@ -220,11 +211,12 @@ export function SharingScreen({ what, mode, net, keepByDefault, stripMetadata, o
 
             {info.skipped.length > 0 && (
               <details className="skipped">
-                <summary>{info.skipped.length} {info.skipped.length === 1 ? "item" : "items"} left out</summary>
+                <summary>{plural(info.skipped.length, "item")} left out</summary>
                 <ul className="picked">
-                  {info.skipped.map((s) => (
+                  {info.skipped.slice(0, 200).map((s) => (
                     <li key={s.path} title={s.path}>{s.path}: {s.reason}</li>
                   ))}
+                  {info.skipped.length > 200 && <li>and {(info.skipped.length - 200).toLocaleString()} more</li>}
                 </ul>
               </details>
             )}
@@ -233,16 +225,16 @@ export function SharingScreen({ what, mode, net, keepByDefault, stripMetadata, o
 
       </section>
 
-      <section className="panel qr-panel" aria-label="Ticket as a QR code">
+      {!error && <section className="panel qr-panel" aria-label="Ticket as a QR code">
         <div className="qr" data-dim={closed || expired || undefined}>
           {info ? (
             <QRCodeSVG value={link} size={240} level="L" marginSize={0} bgColor="transparent" fgColor="currentColor" title="QR code of the beam:// link" />
           ) : (
-            <span className="skeleton" aria-label={error ? "No ticket" : "Loading"} />
+            <span className="skeleton" role="img" aria-label="Loading" />
           )}
         </div>
         <p className="helper">The same beam:// link, for a camera.</p>
-      </section>
+      </section>}
     </main>
   );
 }

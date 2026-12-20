@@ -1,9 +1,11 @@
 import { useEffect, useId, useMemo, useRef, useState } from "react";
 import { Check, Copy, FolderOpen } from "lucide-react";
 import {
-  MODE_LABEL, acceptOffer, cancelReceive, defaultDestination, existingFiles, fetchOffer, freeSpace, human, leaveReceive, onAndroid, pickPaths, takeText,
+  MODE_LABEL, acceptOffer, cancelReceive, defaultDestination, existingFiles, fetchOffer, freeSpace, leaveReceive, onAndroid, openReceived, pickPaths, takeText,
   type NetSettings, type Offer, type OnClash, type PathInfo, type Received,
 } from "../../lib/engine";
+import { MidName } from "../../components/mid-name";
+import { baseName, formatSecs, human, plural } from "../../lib/format";
 import { Circuit } from "../privacy/circuit";
 import { addHistory } from "../../lib/history";
 
@@ -17,7 +19,6 @@ type Phase =
   | { kind: "failed"; message: string; offer?: Offer; dest?: string; onClash?: OnClash };
 
 const SHOWN_FILES = 500;
-const baseName = (p: string) => p.split("/").filter(Boolean).pop() ?? p;
 /** One file's name, the folder they all sit in, or a count. */
 function offerName(offer: Offer) {
   if (offer.files.length === 1) return baseName(offer.files[0].name);
@@ -28,9 +29,9 @@ const record = (offer: Offer, dest: string, outcome: string, ok: boolean) =>
   addHistory({ dir: "received", name: offerName(offer), size: offer.total, at: Date.now(), where: dest, outcome, ok });
 
 /** Ticket → offer → accept → live transfer → done. Leaving with Stop keeps verified data for a resume. */
-type Props = { ticket: string; directOnly: boolean; net: NetSettings; onClose: () => void };
+type Props = { ticket: string; directOnly: boolean; net: NetSettings; downloadDir: string; onClose: () => void };
 
-export function ReceiveFlow({ ticket, directOnly, net, onClose }: Props) {
+export function ReceiveFlow({ ticket, directOnly, net, downloadDir, onClose }: Props) {
   const [phase, setPhase] = useState<Phase>({ kind: "connecting" });
   const [live, setLive] = useState<Live>({ bytes: 0, total: 0, path: null, paused: false });
   // Set by Pause, so the aborted download reads as paused rather than failed.
@@ -84,7 +85,7 @@ export function ReceiveFlow({ ticket, directOnly, net, onClose }: Props) {
   switch (phase.kind) {
     case "connecting":
       return (
-        <main className="split">
+        <main className="split settings" tabIndex={-1}>
           <section className="panel" aria-busy="true">
             <Head title="Receiving" action={<button type="button" className="btn" onClick={onClose}>Cancel</button>} />
             <Status title="Connecting to the sender" line="Finding a path and reading the file list. Nothing downloads yet." />
@@ -93,7 +94,7 @@ export function ReceiveFlow({ ticket, directOnly, net, onClose }: Props) {
       );
     case "offer":
       if (phase.offer.text !== null) return <TextScreen offer={phase.offer} text={phase.offer.text} onClose={onClose} />;
-      return <OfferScreen offer={phase.offer} onAccept={(dest, onClash) => accept(phase.offer, dest, onClash)} onDecline={onClose} />;
+      return <OfferScreen offer={phase.offer} downloadDir={downloadDir} onAccept={(dest, onClash) => accept(phase.offer, dest, onClash)} onDecline={onClose} />;
     case "transfer":
       return <TransferScreen offer={phase.offer} dest={phase.dest} live={live} onPause={pause} />;
     case "paused": {
@@ -104,7 +105,7 @@ export function ReceiveFlow({ ticket, directOnly, net, onClose }: Props) {
         onClose();
       };
       return (
-        <main className="split">
+        <main className="split settings" tabIndex={-1}>
           <section className="panel">
             <Head title={`Paused: ${baseName(dest)}`} action={<button type="button" className="btn" onClick={leave}>Leave</button>} />
             <Status
@@ -123,7 +124,7 @@ export function ReceiveFlow({ ticket, directOnly, net, onClose }: Props) {
     case "failed": {
       const { offer, dest, onClash = "refuse" } = phase;
       return (
-        <main className="split">
+        <main className="split settings" tabIndex={-1}>
           <section className="panel">
             <Head title="Receiving" action={<button type="button" className="btn" onClick={onClose}>Back</button>} />
             <Status title={offer ? "Transfer stopped" : "Couldn’t open this ticket"} line={phase.message} alert />
@@ -173,7 +174,7 @@ function TextScreen({ offer, text, onClose }: { offer: Offer; text: string; onCl
     takeText().catch(() => {}).finally(onClose);
   };
   return (
-    <main className="split">
+    <main className="split settings" tabIndex={-1}>
       <section className="panel" aria-labelledby={`${id}-title`}>
         <div className="panel-head">
           <h2 id={`${id}-title`}>Message</h2>
@@ -181,7 +182,7 @@ function TextScreen({ offer, text, onClose }: { offer: Offer; text: string; onCl
             {closing ? "Closing…" : "Done"}
           </button>
         </div>
-        <Status title={`A text message, ${human(text.length)}`} line="Check the fingerprint before you trust it. Nothing was saved." />
+        <Status title={`A text message, ${human(new TextEncoder().encode(text).length)}`} line="Check the fingerprint before you trust it. Nothing was saved." />
         <dl className="readouts readouts--two">
           <Readout label="Mode" value={MODE_LABEL[offer.mode]} />
           <Readout label="Fingerprint" value={offer.fingerprint} code />
@@ -209,8 +210,8 @@ const CLASH: { value: OnClash; name: string; line: string }[] = [
   { value: "replace", name: "Replace", line: "Yours are deleted once the new files have fully arrived and checked out." },
 ];
 
-function OfferScreen({ offer, onAccept, onDecline }: { offer: Offer; onAccept: (dest: string, onClash: OnClash) => void; onDecline: () => void }) {
-  const [dest, setDest] = useState<string | null>(null);
+function OfferScreen({ offer, downloadDir, onAccept, onDecline }: { offer: Offer; downloadDir: string; onAccept: (dest: string, onClash: OnClash) => void; onDecline: () => void }) {
+  const [dest, setDest] = useState<string | null>(downloadDir || null);
   const [space, setSpace] = useState<{ dest: string; free: number; existing: number } | null>(null);
   const [onClash, setOnClash] = useState<OnClash>("keepBoth");
   const [problem, setProblem] = useState<string | null>(null);
@@ -219,8 +220,9 @@ function OfferScreen({ offer, onAccept, onDecline }: { offer: Offer; onAccept: (
   const id = useId();
 
   useEffect(() => {
+    if (downloadDir) return;
     defaultDestination().then(setDest, (e) => setProblem(`No default folder: ${String(e)}`));
-  }, []);
+  }, [downloadDir]);
   useEffect(() => {
     if (!dest) return;
     let on = true;
@@ -245,10 +247,10 @@ function OfferScreen({ offer, onAccept, onDecline }: { offer: Offer; onAccept: (
   const free = space && space.dest === dest ? space.free : null;
   const existing = space && space.dest === dest ? space.existing : 0;
   const fits = free !== null && free >= offer.spaceNeeded;
-  const count = `${offer.files.length} ${offer.files.length === 1 ? "file" : "files"}`;
+  const count = plural(offer.files.length, "file");
 
   return (
-    <main className="split">
+    <main className="split" tabIndex={-1}>
       <section className="panel" aria-labelledby={`${id}-title`}>
         <div className="panel-head">
           <h2 id={`${id}-title`}>Offer</h2>
@@ -263,16 +265,16 @@ function OfferScreen({ offer, onAccept, onDecline }: { offer: Offer; onAccept: (
         <ul className="file-list" aria-label="Files offered">
           {offer.files.slice(0, SHOWN_FILES).map((f) => (
             <li key={f.name}>
-              <span className="file-name" title={f.name}>{f.name}</span>
+              <MidName className="file-name" name={f.name} />
               <span className="file-size">{human(f.size)}</span>
             </li>
           ))}
-          {offer.files.length > SHOWN_FILES && <li className="file-more">and {offer.files.length - SHOWN_FILES} more</li>}
+          {offer.files.length > SHOWN_FILES && <li className="file-more">and {(offer.files.length - SHOWN_FILES).toLocaleString()} more</li>}
         </ul>
         {(offer.emptyDirs > 0 || offer.skipped.length > 0) && (
           <p className="helper">
-            {offer.emptyDirs > 0 && `Plus ${offer.emptyDirs} empty ${offer.emptyDirs === 1 ? "folder" : "folders"}. `}
-            {offer.skipped.length > 0 && `The sender left out ${offer.skipped.map((s) => `${s.path} (${s.reason})`).join(", ")}.`}
+            {offer.emptyDirs > 0 && `Plus ${plural(offer.emptyDirs, "empty folder")}. `}
+            {offer.skipped.length > 0 && `The sender left out ${offer.skipped.slice(0, 3).map((s) => `${s.path} (${s.reason})`).join(", ")}${offer.skipped.length > 3 ? ` and ${(offer.skipped.length - 3).toLocaleString()} more` : ""}.`}
           </p>
         )}
       </section>
@@ -347,12 +349,17 @@ function TransferScreen({ offer, dest, live, onPause }: { offer: Offer; dest: st
   const recent = rates.slice(-6);
   const rate = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length : 0;
   const total = live.total || offer.total;
-  const pct = total ? (live.bytes / total) * 100 : 100;
+  // Floored: 99.96% must not read as finished.
+  const pct = total ? Math.floor((live.bytes / total) * 1000) / 10 : 100;
   const eta = rate > 0 ? formatSecs((total - live.bytes) / rate) : "…";
 
-  const ends = useMemo(() => offer.files.reduce<number[]>((acc, f) => [...acc, (acc.at(-1) ?? 0) + f.size], []), [offer.files]);
+  const ends = useMemo(() => {
+    let end = 0;
+    return offer.files.map((f) => (end += f.size));
+  }, [offer.files]);
   // Files arrive in offer order, so the byte count says which one is in flight.
-  const current = Math.min(ends.findIndex((end) => end > live.bytes) === -1 ? offer.files.length - 1 : ends.findIndex((end) => end > live.bytes), offer.files.length - 1);
+  const inFlight = ends.findIndex((end) => end > live.bytes);
+  const current = inFlight === -1 ? offer.files.length - 1 : inFlight;
 
   const stop = async () => {
     setStopping(true);
@@ -361,7 +368,7 @@ function TransferScreen({ offer, dest, live, onPause }: { offer: Offer; dest: st
 
   const p = live.path;
   return (
-    <main className="split">
+    <main className="split" tabIndex={-1}>
       <section className="panel" aria-label="Transfer">
         <Head
           title={`Receiving into ${baseName(dest)}`}
@@ -379,9 +386,9 @@ function TransferScreen({ offer, dest, live, onPause }: { offer: Offer; dest: st
         <dl className="readouts">
           <Readout label="Speed" value={`${human(rate)}/s`} lit />
           <Readout label="Time left" value={eta} />
-          <Readout label="File" value={`${current + 1} of ${offer.files.length}`} />
+          <Readout label="File" value={`${(current + 1).toLocaleString()} of ${offer.files.length.toLocaleString()}`} />
         </dl>
-        <p className="helper file-now" title={offer.files[current]?.name}>{offer.files[current]?.name}</p>
+        <p className="helper file-now">{offer.files[current] && <MidName name={offer.files[current].name} />}</p>
       </section>
 
       <section className="panel" aria-label="Data path">
@@ -401,7 +408,7 @@ function TransferScreen({ offer, dest, live, onPause }: { offer: Offer; dest: st
         {p?.tor ? (
           p.circuit.length > 0 ? <Circuit relays={p.circuit} peer="Sender" /> : <p className="helper">Reading the Tor circuit…</p>
         ) : (
-          <p className="helper" title={p?.remote}>{p ? `Other end: ${p.remote}` : "Finding the path…"}</p>
+          <p className="helper">{p ? `Other end: ${p.remote}` : "Finding the path…"}</p>
         )}
       </section>
     </main>
@@ -437,27 +444,29 @@ function Graph({ rates }: { rates: number[] }) {
 
 function DoneScreen({ offer, dest, received, secs, onClose }: { offer: Offer; dest: string; received: Received; secs: number; onClose: () => void }) {
   const rate = received.downloaded / Math.max(secs, 0.001);
+  const [openError, setOpenError] = useState<string | null>(null);
   return (
-    <main className="split">
+    <main className="split settings" tabIndex={-1}>
       <section className="panel">
         <Head title="Received" action={<button type="button" className="btn btn--primary" onClick={onClose}>Done</button>} />
         <Status
-          title={`${offer.files.length} ${offer.files.length === 1 ? "file" : "files"}, ${human(offer.total)}`}
-          line={`Downloaded ${human(received.downloaded)} in ${formatSecs(secs)} (${human(rate)}/s)${received.resumed > 0 ? `, ${human(received.resumed)} resumed from disk` : ""}. Every byte verified.`}
+          title={`${plural(offer.files.length, "file")}, ${human(offer.total)}`}
+          line={`Downloaded ${human(received.downloaded)} in ${formatSecs(secs)}${secs >= 1 ? ` (${human(rate)}/s)` : ""}${received.resumed > 0 ? `, ${human(received.resumed)} resumed from disk` : ""}. Every byte verified.`}
         />
         <div className="slot" data-level="full" aria-hidden="true"><span /></div>
         <div className="field">
           <span className="field-label">Saved in</span>
           <output className="ticket-text">{dest}</output>
+          {!onAndroid && (
+            <div>
+              <button type="button" className="btn" onClick={() => openReceived().catch((e) => setOpenError(String(e)))}>
+                <FolderOpen size={16} aria-hidden="true" /> Open folder
+              </button>
+            </div>
+          )}
+          <p className="helper" role={openError ? "alert" : undefined}>{openError && `Couldn’t open it: ${openError}`}</p>
         </div>
       </section>
     </main>
   );
-}
-
-function formatSecs(s: number): string {
-  if (!isFinite(s)) return "…";
-  if (s < 60) return `${Math.round(s)} s`;
-  if (s < 3600) return `${Math.floor(s / 60)} min ${Math.round(s % 60)} s`;
-  return `${Math.floor(s / 3600)} h ${Math.round((s % 3600) / 60)} min`;
 }

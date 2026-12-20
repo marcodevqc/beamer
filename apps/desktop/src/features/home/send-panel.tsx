@@ -1,19 +1,21 @@
 import { useEffect, useId, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { ArrowUpFromLine, FolderOpen, Files, MessageSquareText } from "lucide-react";
-import { MAX_TEXT_BYTES, human, inApp, onAndroid, onLaunchPaths, pickPaths, type What } from "../../lib/engine";
+import { ArrowUpFromLine, FolderOpen, Files, MessageSquareText, X } from "lucide-react";
+import { MAX_TEXT_BYTES, inApp, onAndroid, onLaunchPaths, pickPaths, type What } from "../../lib/engine";
+import { baseName, human, plural } from "../../lib/format";
 import type { Mode } from "../../lib/settings";
+import { MidName } from "../../components/mid-name";
 import { ModePicker, TorSpeedNotice } from "../privacy/mode-picker";
 
 type BedState = "idle" | "dragging" | "selected" | "text";
 
-const baseName = (p: string) => p.split(/[\\/]/).filter(Boolean).pop() ?? p;
+const SHOWN = 100;
 
-export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare: (what: What, mode: Mode) => void }) {
+export function SendPanel({ defaultMode, defaultExclude, onShare }: { defaultMode: Mode; defaultExclude: string; onShare: (what: What, mode: Mode) => void }) {
   const [paths, setPaths] = useState<string[]>([]);
   // null: not writing a message.
   const [text, setText] = useState<string | null>(null);
-  const [exclude, setExclude] = useState("");
+  const [exclude, setExclude] = useState(defaultExclude);
   const excludeId = useId();
   const [mode, setMode] = useState<Mode>(defaultMode);
   const [dragging, setDragging] = useState(false);
@@ -21,6 +23,9 @@ export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare
   const textId = useId();
   const textBytes = text === null ? 0 : new TextEncoder().encode(text).length;
   const tooLong = textBytes > MAX_TEXT_BYTES;
+
+  // Adds to the selection. A message being written stays, and comes back when the selection is cleared.
+  const add = (more: string[]) => setPaths((p) => [...new Set([...p, ...more])]);
 
   // Native drag and drop carries real file paths; HTML5 drops in the webview do not.
   useEffect(() => {
@@ -30,10 +35,7 @@ export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare
       else if (payload.type === "leave") setDragging(false);
       else if (payload.type === "drop") {
         setDragging(false);
-        if (payload.paths.length) {
-          setText(null);
-          setPaths(payload.paths);
-        }
+        add(payload.paths);
       }
     });
     return () => void unlisten.then((f) => f());
@@ -42,10 +44,7 @@ export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare
   // Each "Send with Beamer" launch adds to the selection (Windows starts one per selected file).
   useEffect(
     () =>
-      onLaunchPaths((more) => {
-        setText(null);
-        setPaths((p) => [...p, ...more.filter((m) => !p.includes(m))]);
-      }),
+      onLaunchPaths(add),
     [],
   );
 
@@ -54,7 +53,7 @@ export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare
     setPickError(null);
     try {
       const picked = await pickPaths(kind);
-      if (picked.length) setPaths(picked);
+      add(picked);
     } catch (e) {
       setPickError(`The file picker failed: ${String(e)}`);
     }
@@ -71,17 +70,27 @@ export function SendPanel({ defaultMode, onShare }: { defaultMode: Mode; onShare
         {state === "selected" ? (
           <>
             <div className="well-scroll">
-            <p className="well-title">
-              {paths.length === 1 ? baseName(paths[0]) : `${paths.length} items ready`}
+            <p className="well-title" title={paths.length === 1 ? paths[0] : undefined}>
+              {paths.length === 1 ? baseName(paths[0]) : `${plural(paths.length, "item")} ready`}
             </p>
             {paths.length > 1 && (
-              <ul className="picked" aria-label="Selected items">
-                {paths.slice(0, 4).map((p) => (
-                  <li key={p} title={p}>{baseName(p)}</li>
+              <ul className="picked picked--scroll" aria-label="Selected items">
+                {paths.slice(0, SHOWN).map((p) => (
+                  <li key={p} title={p}>
+                    <MidName name={baseName(p)} />
+                    <button type="button" className="btn btn--icon" aria-label={`Remove ${baseName(p)}`} title="Remove" onClick={() => setPaths((all) => all.filter((x) => x !== p))}>
+                      <X size={14} aria-hidden="true" />
+                    </button>
+                  </li>
                 ))}
-                {paths.length > 4 && <li>and {paths.length - 4} more</li>}
+                {paths.length > SHOWN && <li>and {(paths.length - SHOWN).toLocaleString()} more</li>}
               </ul>
             )}
+            <div className="flex flex-wrap justify-center gap-3">
+              <button type="button" className="btn" onClick={() => choose("files")}><Files size={16} aria-hidden="true" /> Add files</button>
+              {!onAndroid && <button type="button" className="btn" onClick={() => choose("folder")}><FolderOpen size={16} aria-hidden="true" /> Add folder</button>}
+            </div>
+            {pickError && <p className="helper" role="alert">{pickError}</p>}
             <details className="skipped w-full text-left">
               <summary>Leave some out{exclude.trim() && `: ${exclude.trim()}`}</summary>
               <div className="field mt-2">
