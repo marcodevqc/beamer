@@ -1,20 +1,88 @@
 :root {
-  color-scheme: dark;
   --space-3xs: 2px; --space-2xs: 4px; --space-xs: 8px; --space-sm: 12px; --space-md: 16px; --space-lg: 24px; --space-xl: 40px; --space-2xl: 64px; --space-3xl: 96px; --space-4xl: 144px;
+  --control: 40px;
   --text-xs: 0.75rem; --text-sm: 0.875rem; --text-md: 1rem; --text-lg: 1.2rem; --text-xl: 1.44rem; --text-2xl: 1.728rem; --text-3xl: 2.074rem;
   --text-display-s: 1.44rem; --text-display: 1.728rem; --text-section: 1.2rem; --text-title: 1rem; --text-lead: 1rem;
   --ease-out: cubic-bezier(0.16, 1, 0.3, 1); --ease-in: cubic-bezier(0.7, 0, 0.84, 0); --ease-in-out: cubic-bezier(0.65, 0, 0.35, 1);
   --dur-micro: 120ms; --dur-short: 220ms; --dur-long: 420ms;
-  --color-error: oklch(72% 0.15 27); --color-success: oklch(76% 0.13 150);
   --container: 1440px; --gutter: 64px; --gap-columns: 32px; --section-gap-s: 120px; --section-gap: 144px; --section-gap-l: 176px;
   --z-base: 1; --z-raised: 10; --z-dropdown: 100; --z-sticky: 200; --z-sticky-nav: 300; --z-modal: 400; --z-toast: 500; --z-tooltip: 600;
-  --color-paper: oklch(9% 0.008 75); --color-paper-2: oklch(12.5% 0.009 75); --color-paper-3: oklch(6.5% 0.007 75);
-  --color-ink: oklch(94% 0.010 80); --color-ink-2: oklch(84% 0.011 80); --color-muted: oklch(68% 0.012 80); --color-muted-2: oklch(50% 0.010 80);
-  --color-rule: oklch(25% 0.010 78); --color-rule-2: oklch(16% 0.009 78);
-  --color-accent: oklch(72% 0.17 45); --color-accent-ink: oklch(10% 0.02 45); --color-accent-2: oklch(74% 0.12 250); --color-focus: oklch(78% 0.15 45);
   /* Switzer isn't bundled; Geist is the nearest open grotesk. Local files: no request leaves the machine (spec R14) */
   --font-display: "Geist Variable", ui-sans-serif, system-ui, sans-serif; --font-body: var(--font-display);
   --font-outlier: "Geist Mono Variable", ui-monospace, monospace;
-  --radius-card: 0; --radius-pill: 0; --rule-hair: 1px; --shadow-card: none;
+  --radius: 0px; --radius-box: 0px; --radius-inner: 0px; --rule-hair: 1px; --shadow-card: none;
   --tracking-display: -0.04em; --display-weight: 500;
 }
+
+/* Accents: hue and chroma only. Each theme sets the lightness, so every pair keeps its contrast (tokens.test.ts). */
+:root, [data-accent="ember"] { --accent-h: 45; --accent-c: 0.17; --trace-h: 250; }
+[data-accent="amber"] { --accent-h: 78; --accent-c: 0.15; --trace-h: 250; }
+[data-accent="fern"] { --accent-h: 150; --accent-c: 0.15; --trace-h: 250; }
+[data-accent="sky"] { --accent-h: 245; --accent-c: 0.13; --trace-h: 55; }
+[data-accent="violet"] { --accent-h: 295; --accent-c: 0.16; --trace-h: 200; }
+[data-accent="rose"] { --accent-h: 5; --accent-c: 0.17; --trace-h: 250; }
+[data-accent="mono"] { --accent-h: 80; --accent-c: 0.01; --trace-h: 250; }
+
+/* Themes. On the attribute, not :root, so a swatch in Settings shows its own colours. */
+:root, [data-theme="night"] {
+  color-scheme: dark;
+  --color-paper: oklch(9% 0.008 75); --color-paper-2: oklch(12.5% 0.009 75); --color-paper-3: oklch(6.5% 0.007 75);
+  --color-ink: oklch(94% 0.010 80); --color-ink-2: oklch(84% 0.011 80); --color-muted: oklch(68% 0.012 80); --color-muted-2: oklch(50% 0.010 80);
+  --color-rule: oklch(25% 0.010 78); --color-rule-2: oklch(16% 0.009 78);
+  --accent-l: 72%; --focus-l: 78%; --trace-l: 74%; --color-accent-ink: oklch(10% 0.02 45); --color-error: oklch(72% 0.15 27);
+}
+[data-theme="graphite"] {
+  color-scheme: dark;
+  --color-paper: oklch(22% 0.006 260); --color-paper-2: oklch(26% 0.007 260); --color-paper-3: oklch(18.5% 0.006 260);
+  --color-ink: oklch(95% 0.004 260); --color-ink-2: oklch(87% 0.005 260); --color-muted: oklch(74% 0.008 260); --color-muted-2: oklch(59% 0.008 260);
+  --color-rule: oklch(37% 0.008 260); --color-rule-2: oklch(29.5% 0.007 260);
+  --accent-l: 75%; --focus-l: 81%; --trace-l: 78%; --color-accent-ink: oklch(14% 0.01 260); --color-error: oklch(76% 0.13 27);
+}
+[data-theme="tide"] {
+  color-scheme: dark;
+  --color-paper: oklch(19% 0.035 235); --color-paper-2: oklch(23% 0.04 235); --color-paper-3: oklch(15.5% 0.03 235);
+  --color-ink: oklch(95% 0.015 210); --color-ink-2: oklch(87% 0.02 215); --color-muted: oklch(73% 0.035 220); --color-muted-2: oklch(58% 0.04 225);
+  --color-rule: oklch(35% 0.045 232); --color-rule-2: oklch(27% 0.04 234);
+  --accent-l: 76%; --focus-l: 82%; --trace-l: 80%; --color-accent-ink: oklch(15% 0.03 235); --color-error: oklch(76% 0.13 27);
+}
+[data-theme="moss"] {
+  color-scheme: dark;
+  --color-paper: oklch(19% 0.022 145); --color-paper-2: oklch(23% 0.026 145); --color-paper-3: oklch(15.5% 0.02 145);
+  --color-ink: oklch(94% 0.022 110); --color-ink-2: oklch(86% 0.026 115); --color-muted: oklch(73% 0.03 125); --color-muted-2: oklch(58% 0.032 135);
+  --color-rule: oklch(35% 0.03 142); --color-rule-2: oklch(27% 0.027 144);
+  --accent-l: 76%; --focus-l: 82%; --trace-l: 80%; --color-accent-ink: oklch(15% 0.02 145); --color-error: oklch(76% 0.13 27);
+}
+[data-theme="paper"] {
+  color-scheme: light;
+  --color-paper: oklch(96.5% 0.009 85); --color-paper-2: oklch(93.5% 0.012 85); --color-paper-3: oklch(98.8% 0.005 85);
+  --color-ink: oklch(21% 0.015 70); --color-ink-2: oklch(33% 0.016 70); --color-muted: oklch(46% 0.018 72); --color-muted-2: oklch(60% 0.018 75);
+  --color-rule: oklch(83% 0.014 82); --color-rule-2: oklch(89.5% 0.012 84);
+  --accent-l: 50%; --focus-l: 43%; --trace-l: 50%; --color-accent-ink: oklch(99% 0.004 85); --color-error: oklch(48% 0.18 27);
+}
+[data-theme="frost"] {
+  color-scheme: light;
+  --color-paper: oklch(97% 0.006 240); --color-paper-2: oklch(94% 0.010 240); --color-paper-3: oklch(99.5% 0.002 240);
+  --color-ink: oklch(22% 0.025 255); --color-ink-2: oklch(34% 0.028 255); --color-muted: oklch(47% 0.028 252); --color-muted-2: oklch(60% 0.025 250);
+  --color-rule: oklch(84% 0.016 245); --color-rule-2: oklch(90.5% 0.012 243);
+  --accent-l: 50%; --focus-l: 43%; --trace-l: 50%; --color-accent-ink: oklch(99% 0.003 240); --color-error: oklch(48% 0.18 27);
+}
+[data-theme="contrast"] {
+  color-scheme: dark;
+  --color-paper: oklch(0% 0 0); --color-paper-2: oklch(14% 0 0); --color-paper-3: oklch(0% 0 0);
+  --color-ink: oklch(100% 0 0); --color-ink-2: oklch(97% 0 0); --color-muted: oklch(88% 0 0); --color-muted-2: oklch(76% 0 0);
+  --color-rule: oklch(66% 0 0); --color-rule-2: oklch(50% 0 0);
+  --accent-l: 84%; --focus-l: 90%; --trace-l: 86%; --color-accent-ink: oklch(0% 0 0); --color-error: oklch(82% 0.11 27);
+}
+/* After both, and on both, so a swatch recomputes them from its own hue or lightness. */
+:root, [data-theme], [data-accent] {
+  --color-accent: oklch(var(--accent-l) var(--accent-c) var(--accent-h));
+  --color-focus: oklch(var(--focus-l) var(--accent-c) var(--accent-h));
+  --color-accent-2: oklch(var(--trace-l) 0.12 var(--trace-h));
+}
+
+/* Text size scales every rem; spacing stays put. */
+[data-size="small"] { font-size: 87.5%; }
+[data-size="large"] { font-size: 112.5%; }
+[data-size="larger"] { font-size: 130%; }
+[data-density="compact"] { --space-xs: 6px; --space-sm: 8px; --space-md: 12px; --space-lg: 16px; --space-xl: 24px; --space-2xl: 40px; --control: 34px; }
+[data-corners="round"] { --radius: 8px; --radius-box: 12px; --radius-inner: 7px; }

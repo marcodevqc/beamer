@@ -1,6 +1,7 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { History, Settings as SettingsIcon } from "lucide-react";
 import { getNetworkStatus, inApp, onAndroid, type NetworkStatus, type What } from "./lib/engine";
+import { applyAppearance } from "./lib/appearance";
 import { loadSettings, saveSettings, type Mode, type Settings } from "./lib/settings";
 import { SendPanel } from "./features/home/send-panel";
 import { ReceivePanel } from "./features/home/receive-panel";
@@ -42,11 +43,21 @@ export default function App() {
 
   const changeSettings = (s: Settings) => {
     setSettings(s);
+    applyAppearance(s);
     saveSettings(s);
   };
 
   // Settings only from Home: changing them mid-transfer would mean nothing to the running one.
   const home = !sharing && !receiving;
+
+  // A new screen takes the keyboard focus, or it would be lost with the button that opened it.
+  const screen = sharing ? "sharing" : receiving ? "receiving" : showHistory ? "history" : showSettings ? "settings" : "home";
+  const shown = useRef(screen);
+  useEffect(() => {
+    if (shown.current === screen) return;
+    shown.current = screen;
+    document.querySelector<HTMLElement>("main")?.focus();
+  }, [screen]);
 
   return (
     <div className="shell">
@@ -75,14 +86,14 @@ export default function App() {
       {sharing ? (
         <SharingScreen {...sharing} net={settings} keepByDefault={settings.keepSharing} stripMetadata={settings.stripMetadata} onClose={() => setSharing(null)} />
       ) : receiving ? (
-        <ReceiveFlow ticket={receiving} directOnly={settings.directOnly} net={settings} onClose={() => setReceiving(null)} />
+        <ReceiveFlow ticket={receiving} directOnly={settings.directOnly} net={settings} downloadDir={settings.downloadDir} onClose={() => setReceiving(null)} />
       ) : showHistory ? (
         <HistoryScreen onClose={() => setShowHistory(false)} />
       ) : showSettings ? (
         <SettingsScreen settings={settings} onChange={changeSettings} onClose={() => setShowSettings(false)} />
       ) : (
-        <main className="home">
-          <SendPanel defaultMode={settings.mode} onShare={(what, mode) => setSharing({ what, mode })} />
+        <main className="home" tabIndex={-1}>
+          <SendPanel defaultMode={settings.mode} defaultExclude={settings.exclude} onShare={(what, mode) => setSharing({ what, mode })} />
           <ReceivePanel onReceive={setReceiving} />
         </main>
       )}

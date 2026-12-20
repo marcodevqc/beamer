@@ -23,7 +23,7 @@ export function Circuit({ relays, peer }: { relays: TorRelay[]; peer: "Sender" |
       <ol>
         <li className="circuit-end"><span className="circuit-role">You</span></li>
         {relays.map((r, i) => (
-          <li key={r.fingerprint || i}>
+          <li key={i}>
             <span className="circuit-role">{relays.length === 3 ? HOP_ROLE[i] : `Relay ${i + 1}`}</span>
             <span className="circuit-relay">
               <span className="circuit-name">
@@ -31,7 +31,7 @@ export function Circuit({ relays, peer }: { relays: TorRelay[]; peer: "Sender" |
                 {r.country ? countryName(r.country) : "Unknown country"}
               </span>
               <span className="circuit-meta">
-                {r.nickname || "Unlisted relay"} <code className="circuit-fp" title={r.fingerprint}>{short(r.fingerprint)}</code>
+                <span title={r.nickname}>{r.nickname || "Unlisted relay"}</span> <code className="circuit-fp" title={r.fingerprint}>{short(r.fingerprint)}</code>
               </span>
             </span>
           </li>

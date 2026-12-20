@@ -22,7 +22,9 @@ export function loadHistory(): HistoryEntry[] {
     const list: unknown = JSON.parse(localStorage.getItem(KEY) ?? "[]");
     // Stored values may be stale or hand-edited: keep only well-formed entries.
     return Array.isArray(list)
-      ? list.filter((e): e is HistoryEntry => !!e && typeof e.name === "string" && typeof e.at === "number" && typeof e.outcome === "string")
+      ? list.filter((e): e is HistoryEntry =>
+          !!e && typeof e.name === "string" && typeof e.outcome === "string" && typeof e.where === "string" &&
+          (e.size === null || typeof e.size === "number") && !isNaN(new Date(e.at).getTime()))
       : [];
   } catch {
     return [];

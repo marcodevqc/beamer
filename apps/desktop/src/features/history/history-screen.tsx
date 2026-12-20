@@ -1,6 +1,8 @@
 import { useState } from "react";
 import { ArrowDownLeft, ArrowUpRight } from "lucide-react";
-import { human } from "../../lib/engine";
+import { MidName } from "../../components/mid-name";
+import { human, plural } from "../../lib/format";
+import { useEscape } from "../../lib/use-escape";
 import { clearHistory, loadHistory } from "../../lib/history";
 
 const when = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeStyle: "short" });
@@ -10,6 +12,8 @@ export function HistoryScreen({ onClose }: { onClose: () => void }) {
   const [entries, setEntries] = useState(loadHistory);
   const [confirming, setConfirming] = useState(false);
 
+  useEscape(confirming ? () => setConfirming(false) : onClose);
+
   const clear = () => {
     clearHistory();
     setEntries([]);
@@ -17,7 +21,7 @@ export function HistoryScreen({ onClose }: { onClose: () => void }) {
   };
 
   return (
-    <main className="split settings">
+    <main className="split settings" tabIndex={-1}>
       <section className="panel" aria-labelledby="history-title">
         <div className="panel-head">
           <h2 id="history-title">History</h2>
@@ -39,14 +43,14 @@ export function HistoryScreen({ onClose }: { onClose: () => void }) {
                     {e.dir === "sent" ? <ArrowUpRight size={16} aria-label="Sent" /> : <ArrowDownLeft size={16} aria-label="Received" />}
                   </span>
                   <span className="history-main">
-                    <span className="file-name" title={e.name}>{e.name}</span>
+                    <MidName className="file-name" name={e.name} />
                     <span className="helper block" title={e.where}>
-                      {e.dir === "sent" ? `${e.where} mode` : `Into ${e.where}`} · <time dateTime={new Date(e.at).toISOString()}>{when.format(e.at)}</time>
+                      <time dateTime={new Date(e.at).toISOString()}>{when.format(e.at)}</time> · {e.dir === "sent" ? `${e.where} mode` : `Into ${e.where}`}
                     </span>
                   </span>
                   <span className="history-end">
                     <span className="file-size">{e.size === null ? "" : human(e.size)}</span>
-                    <span className="history-outcome" data-ok={e.ok}>{e.outcome}</span>
+                    <span className="history-outcome" data-ok={e.ok} title={e.outcome}>{e.outcome}</span>
                   </span>
                 </li>
               ))}
@@ -54,7 +58,7 @@ export function HistoryScreen({ onClose }: { onClose: () => void }) {
             <div className="flex flex-wrap gap-3">
               {confirming ? (
                 <>
-                  <button type="button" className="btn btn--primary" onClick={clear}>Clear all {entries.length}</button>
+                  <button type="button" className="btn btn--primary" onClick={clear}>Clear {plural(entries.length, "entry", "entries")}</button>
                   <button type="button" className="btn" onClick={() => setConfirming(false)}>Keep</button>
                 </>
               ) : (

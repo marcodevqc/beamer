@@ -116,12 +116,12 @@ export interface Received { resumed: number; downloaded: number }
 /** The mode comes from the ticket; the settings only say which relay and tor port to use. */
 export async function fetchOffer(ticket: string, directOnly: boolean, settings: NetSettings): Promise<Offer> {
   // Preview: the ticket "text" shows a text offer.
-  if (!inApp()) return ticket.trim() === "text" ? { ...(await sampleOffer()), files: [], emptyDirs: 0, skipped: [], total: 0, spaceNeeded: 0, text: "Wi-Fi: Lisbon-Flat-5G\nPassword: correct horse battery staple\n\nhttps://example.com/a-very-long-link-that-should-wrap-without-pushing-the-panel-wider-than-the-window/page?ref=beamer" } : sampleOffer();
+  if (!inApp()) return ticket.trim() === "text" ? { ...(await sampleOffer()), files: [], emptyDirs: 0, skipped: [], total: 0, spaceNeeded: 0, text: "Wi-Fi: Lisbon-Flat-5G\nPassword: correct horse battery staple\n\nhttps://example.com/a-very-long-link-that-should-wrap-without-pushing-the-panel-wider-than-the-window/page?ref=beamer" } : sampleOffer(ticket.trim());
   return invoke<Offer>("fetch_offer", { ticket, directOnly, settings });
 }
 
 export async function freeSpace(dest: string): Promise<number> {
-  return inApp() ? invoke<number>("free_space", { dest }) : 400e9;
+  return inApp() ? invoke<number>("free_space", { dest }) : 40e12;
 }
 
 export async function defaultDestination(): Promise<string> {
@@ -136,12 +136,18 @@ export async function existingFiles(dest: string): Promise<number> {
   return inApp() ? invoke<number>("existing_files", { dest }) : 2;
 }
 
+// Preview only: what sampleTransfer plays.
+let lastSample: Offer;
+
 export async function acceptOffer(dest: string, onClash: OnClash, onEvent: (e: TransferEvent) => void): Promise<Received> {
   if (!inApp()) return sampleTransfer(onEvent);
   const channel = new Channel<TransferEvent>();
   channel.onmessage = onEvent;
   return invoke<Received>("accept_offer", { dest, onClash, onEvent: channel });
 }
+
+/** Shows the folder of the last finished download in the file manager. */
+export const openReceived = () => (inApp() ? invoke<void>("open_received") : Promise.resolve());
 
 /** Tells the sender the text arrived (a one-time share then closes). */
 export const takeText = () => (inApp() ? invoke<void>("take_text") : Promise.resolve());
@@ -150,22 +156,12 @@ export const cancelReceive = () => (inApp() ? invoke<void>("cancel_receive") : P
 /** Leaving the receive screens: also drops the offer, so the sender stops showing us as connected. */
 export const leaveReceive = () => (inApp() ? invoke<void>("leave_receive") : Promise.resolve());
 
-/** Decimal units, like the CLI. */
-export function human(bytes: number): string {
-  const units = ["B", "KB", "MB", "GB", "TB"];
-  let v = bytes;
-  let u = 0;
-  while (v >= 1000 && u < units.length - 1) {
-    v /= 1000;
-    u++;
-  }
-  return u === 0 ? `${bytes} B` : `${v.toFixed(v < 10 ? 2 : v < 100 ? 1 : 0)} ${units[u]}`;
-}
-
-// shortcut: browser preview only (enter any ticket), a 12 GB offer filled at ~110 MB/s
-async function sampleOffer(): Promise<Offer> {
+// shortcut: browser preview only (enter any ticket), a 12 GB offer filled in about 10 s
+// Words for hard cases: "worst", "many", "one", "empty", "anonymous", "fail".
+async function sampleOffer(kind = ""): Promise<Offer> {
   await new Promise((r) => setTimeout(r, 700));
-  const files = [
+  if (kind === "fail") throw new Error("Couldn’t get the offer. The sender may have stopped sharing, or this one-time ticket was already used. (connection lost: timed out after 30s while waiting for blob-4f2a9c1e7d3b8a6f5e4d3c2b1a0f9e8d7c6b5a49)");
+  const files = SAMPLE_FILES[kind]?.() ?? [
     { name: "holiday/2026-08-14_family-holiday-lisbon-sintra-cascais_full-res-4k-raw-export_FINAL-v3.mkv", size: 9.2e9 },
     { name: "holiday/day-2-sintra.mkv", size: 2.4e9 },
     { name: "holiday/photos/IMG_0412.heic", size: 3.1e6 },
@@ -173,25 +169,42 @@ async function sampleOffer(): Promise<Offer> {
     { name: "holiday/notes.txt", size: 4200 },
   ];
   const total = files.reduce((a, f) => a + f.size, 0);
-  return {
-    mode: "private",
+  return (lastSample = {
+    mode: kind === "anonymous" || kind === "worst" ? "anonymous" : "private",
     fingerprint: "6IZQ-IB23-F65C-UWTP",
     files,
-    emptyDirs: 1,
-    skipped: [{ path: "holiday/latest", reason: "symlink" }],
+    emptyDirs: kind === "worst" ? 1204 : 1,
+    skipped: kind === "worst" ? Array.from({ length: 300 }, (_, i) => ({ path: `Projekte/Größenänderung/node_modules/.bin/link-${i}`, reason: "symlink" })) : [{ path: "holiday/latest", reason: "symlink" }],
     text: null,
     total,
     spaceNeeded: total + total / 128 + 16e6,
-  };
+  });
 }
 
+const SAMPLE_FILES: Record<string, () => OfferFile[]> = {
+  worst: () => [
+    { name: "Projekte/Donaudampfschifffahrtsgesellschaftskapitän/Überprüfungsprotokoll_2026-08-14_endgültige-Fassung_v12 (Kopie 3).pdf", size: 1 },
+    { name: "Projekte/a", size: 0 },
+    { name: "Projekte/東京オフィス/第三四半期の売上報告書と来年度の予算計画_最終版_修正済み_確認用.xlsx", size: 999_999 },
+    { name: "Projekte/تقرير-المبيعات-السنوي-النهائي-للمراجعة-والاعتماد-2026.docx", size: 48_213_777 },
+    { name: "Projekte/👩‍👩‍👧‍👦 family 🎉.heic", size: 3_141_592 },
+    { name: "Projekte/<b>not bold</b> &amp; **plain**.txt", size: 12 },
+    { name: "Projekte/disk-image.raw", size: 18.4e12 },
+  ],
+  many: () => Array.from({ length: 200_000 }, (_, i) => ({ name: `archive/${i % 97}/frame-${String(i).padStart(7, "0")}.dpx`, size: 50_000 + (i % 13) })),
+  one: () => [{ name: "a", size: 1 }],
+  empty: () => [],
+};
+
 async function sampleTransfer(onEvent: (e: TransferEvent) => void): Promise<Received> {
-  const offer = await sampleOffer();
-  onEvent({ event: "path", data: { direct: false, tor: false, ipv6: false, remote: "relay", rttMs: 41, circuit: [] } });
+  const offer = lastSample;
+  const tor = offer.mode === "anonymous";
+  const circuit = tor ? [["prsv", "it"], ["", ""], ["NotMyMothersRelayWithALongNick", "bq"]].map(([nickname, country]) => ({ nickname, country, fingerprint: "$de3729a1b2c3d4e5f60718293a4b5c6d7e8f8217" })) : [];
+  onEvent({ event: "path", data: { direct: false, tor, ipv6: false, remote: "https://use1-1.relay.n0.iroh-canary.iroh.link./", rttMs: 41, circuit } });
   let bytes = 0;
   return new Promise((resolve) => {
     const t = setInterval(() => {
-      bytes = Math.min(offer.total, bytes + 11e6 * (0.8 + Math.random() * 0.4));
+      bytes = Math.min(offer.total, bytes + (offer.total / 100) * (0.8 + Math.random() * 0.4));
       onEvent({ event: "progress", data: { bytes, total: offer.total } });
       if (bytes >= offer.total) {
         clearInterval(t);

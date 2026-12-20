@@ -44,6 +44,7 @@ jobs:
           pnpm install --frozen-lockfile
           pnpm build
           pnpm lint
+          pnpm test
       - name: Clippy (all features)
         run: cargo clippy --workspace --all-targets --all-features --locked
       - name: Clippy (no default features)
