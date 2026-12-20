@@ -764,6 +764,10 @@ async fn download(
         drop(paths);
         wait_direct(&conn).await?;
     }
+    // A transfer shorter than one tick may never have reported its path.
+    if let Some(path) = selected_path(&conn) {
+        on_event(Event::Path(path));
+    }
 
     // Same root hash as the offer, so the same names in the same order; the manifest is last.
     let collection = Collection::load(offer.ticket.hash(), &**store).await?;

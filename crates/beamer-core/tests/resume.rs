@@ -92,7 +92,8 @@ async fn resumes_after_the_receiver_is_killed() {
     eprintln!("killed at {had_at_kill} B; resume: {received:?}");
 
     assert_eq!(std::fs::read(dest.join("big.bin")).unwrap(), data, "bytes identical after resume");
-    assert!(received.resumed >= had_at_kill, "everything verified before the kill was kept");
+    // Progress counts bytes read off the wire, which can run up to two 16 KiB chunk groups ahead of what's verified on disk.
+    assert!(received.resumed + (32 << 10) >= had_at_kill, "everything verified before the kill was kept");
     // `resumed` also counts the tiny file-list blobs; the slack allows that plus one 16 KiB chunk group.
     let fetched_twice = (received.resumed + received.downloaded).saturating_sub(SIZE as u64);
     assert!(fetched_twice <= 32 << 10, "re-downloaded {fetched_twice} B that were already verified");
