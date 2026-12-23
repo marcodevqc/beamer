@@ -140,7 +140,7 @@ jobs:
         working-directory: apps/desktop
       # shortcut: no Windows certificate (SmartScreen warns) and only an ad-hoc macOS signature
       # (Gatekeeper asks once in Privacy & Security); get real certificates before a stable release.
-      - uses: tauri-apps/tauri-action@1deb371b0cd8bd54025b384f1cd735e725c4060f # v1
+      - uses: tauri-apps/tauri-action@2bdb93444bec41549fade7826d20ae1631b599eb # v1
         env:
           GITHUB_TOKEN: ${{ github.token }}
           # Ad-hoc: without any signature Apple Silicon reports a downloaded app as "damaged".
